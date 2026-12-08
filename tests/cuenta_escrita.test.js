@@ -160,6 +160,14 @@ test('sinConfirmacion: si no alcanza se quita la ORDEN CONFIRMADA y se pregunta 
   assert.ok(r.endsWith('Con $500 no alcanza: el total es $540, te faltan $40. ¿Con cuánto vas a pagar?'));
 });
 
+test('red de seguridad: sin poder escribir la cuenta no llega "[CUENTA]" ni un TOTAL vacío', () => {
+  const t = 'Ta-da! La cuenta suma:\n[CUENTA]\n✅ --- ORDEN CONFIRMADA --- ✅\n💰 TOTAL: $\n💳 PAGO: Efectivo';
+  const fuera = ce.llenarTotalVacio(ce.quitarMarca(t), null).texto;
+  assert.ok(!ce.tieneMarca(fuera));
+  assert.strictEqual(fuera, 'Ta-da! La cuenta suma:\n✅ --- ORDEN CONFIRMADA --- ✅\n💰 TOTAL: por confirmar\n💳 PAGO: Efectivo');
+  assert.strictEqual(ce.quitarMarca('[CUENTA]\n\n\n¿Con cuánto vas a pagar?'), '¿Con cuánto vas a pagar?');
+});
+
 test('llenarTotalVacio: el TOTAL sin número de la confirmación toma el de la cuenta', () => {
   const orden = (t) => `Ta-da! La cuenta suma:\n2 × Taco de asada ($49 c/u) — $98\n💰 TOTAL: $98\n` +
     `✅ --- ORDEN CONFIRMADA --- ✅\n🌮 PEDIDO:\n- 2 Taco de Asada\n💰 TOTAL: ${t}\n💳 PAGO: Efectivo`;

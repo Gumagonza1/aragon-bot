@@ -36,6 +36,11 @@ const numero = (s) => parseInt(String(s).replace(/,/g, ''), 10);
 /** ¿El texto trae la marca donde va la cuenta? */
 const tieneMarca = (texto) => RE_MARCA.test(String(texto || ''));
 
+/** Quita la marca sin poner cuenta: si algo falló, "[CUENTA]" no debe llegarle al cliente. */
+const RE_RENGLON_MARCA_G = new RegExp(`^[ \\t]*${RE_MARCA.source}[ \\t]*(?:\\n|$)`, 'gim');
+const quitarMarca = (texto) => String(texto || '').replace(RE_RENGLON_MARCA_G, '').replace(RE_MARCA_G, '')
+  .replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+
 function renglon(r) {
   if (r.precio === 0)  return `${r.cantidad} × ${r.nombre} — sin costo`;
   if (r.cantidad > 1)  return `${r.cantidad} × ${r.nombre} ($${r.precio} c/u) — $${r.importe}`;
@@ -253,4 +258,4 @@ const INSTRUCCION = `
 </cuenta_la_escribe_el_codigo>
 `;
 
-module.exports = { tieneMarca, escribir, totalDelTexto, llenarTotalVacio, ajustarPago, sinConfirmacion, corregirFaltante, INSTRUCCION };
+module.exports = { tieneMarca, quitarMarca, escribir, totalDelTexto, llenarTotalVacio, ajustarPago, sinConfirmacion, corregirFaltante, INSTRUCCION };

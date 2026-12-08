@@ -2817,6 +2817,16 @@ client.on('message_create', async msg => {
                 }
             }
 
+            // Red de seguridad: si la cuenta no se pudo escribir (la revisión tronó),
+            // al cliente no le llega "[CUENTA]" ni un "💰 TOTAL: $" vacío, y el admin
+            // se entera para mandarle la cuenta a mano.
+            if (cuentaEscrita.tieneMarca(text)) {
+                text = cuentaEscrita.llenarTotalVacio(cuentaEscrita.quitarMarca(text), null).texto;
+                console.error(`⚠️ La cuenta de ${memKey} no se escribió: se mandó sin ella`);
+                notificarAdmin(`🧮 *Cuenta sin escribir* — ${nombreFull} (${chatId})\n` +
+                    `Falló el código que escribe la cuenta y el mensaje salió sin ella. Mándale la cuenta a mano.`).catch(() => {});
+            }
+
             // "Tu total es $231 pero mencionaste $200, faltan $31": la IA detecta bien
             // que no alcanza; la resta la revisa el código con los montos de la frase.
             const faltante = cuentaEscrita.corregirFaltante(text);

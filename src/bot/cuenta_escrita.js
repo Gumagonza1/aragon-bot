@@ -235,10 +235,14 @@ const INSTRUCCION = `
   {Ta-da! La cuenta suma: $180 — escribiste el total:negativo}
 
   En la ORDEN CONFIRMADA copia el TOTAL de la última cuenta que viste en el historial; el
-  sistema lo revisa contra el ticket. En "PAGO: Efectivo (paga con $X)" pon solo con cuánto
-  paga: el cambio lo pone el sistema. Si paga con lo mismo que el total, "paga exacto".
-  Si con lo que paga no alcanza el total, NO emitas la ORDEN CONFIRMADA: dile que no
-  alcanza y pregúntale otra vez con cuánto va a pagar.
+  sistema lo revisa contra el ticket. Si la cuenta va en este mismo mensaje todavía no lo
+  ves: escribe "💰 TOTAL: $" sin número y el sistema lo llena.
+  En "PAGO: Efectivo (paga con $X)" pon solo con cuánto paga: el cambio lo pone el sistema.
+  Si paga con lo mismo que el total, "paga exacto".
+  Si la cuenta ya está en el historial y con lo que paga no alcanza su TOTAL, NO emitas la
+  ORDEN CONFIRMADA: dile cuánto falta y pregúntale otra vez con cuánto va a pagar. Si la
+  cuenta va en este mismo mensaje, confirma igual: el sistema revisa si alcanza y, si no,
+  quita la confirmación y se lo pregunta.
 </cuenta_la_escribe_el_codigo>
 `;
 

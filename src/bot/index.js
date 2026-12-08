@@ -2801,6 +2801,14 @@ client.on('message_create', async msg => {
                 }
             }
 
+            // "Tu total es $231 pero mencionaste $200, faltan $31": la IA detecta bien
+            // que no alcanza; la resta la revisa el código con los montos de la frase.
+            const faltante = cuentaEscrita.corregirFaltante(text);
+            if (faltante.corregido) {
+                console.log(`💵 Faltante corregido para ${memKey}: $${faltante.antes} → $${faltante.despues}`);
+                text = faltante.texto;
+            }
+
             // Los tiempos solo los pone el código (tiempo_estimado.js), nunca la IA.
             text = quitarTiempos(text);
             // Lo que el modelo piensa en voz alta dentro del texto no le llega al

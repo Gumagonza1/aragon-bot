@@ -163,6 +163,23 @@ function sinConfirmacion(texto, { pagaCon, total }) {
   return `${antes}${antes ? '\n' : ''}${pregunta}${despues ? '\n' + despues : ''}`;
 }
 
+// "Tu total es $231 pero mencionaste $200, faltan $31": así contesta la IA
+// cuando el cliente ofrece menos que el total que ya vio. Detectarlo lo hace
+// bien (comparar dos números); la resta se revisa aquí con los dos montos de
+// la misma frase.
+const RE_FALTANTE = /(total\s+(?:es|era|seria|sería)\s+(?:de\s+)?\$\s*)([\d,]+)([^\n]*?\$\s*)([\d,]+)([^\n]*?falta(?:n|rían|rian)?\s+\$\s*)([\d,]+)/i;
+
+/** Corrige el "faltan $X" con el total y el monto de la misma frase. */
+function corregirFaltante(texto) {
+  const t = String(texto || '');
+  const m = t.match(RE_FALTANTE);
+  if (!m) return { texto: t, corregido: false };
+  const total = numero(m[2]), ofrece = numero(m[4]), dice = numero(m[6]);
+  if (!(total > ofrece) || dice === total - ofrece) return { texto: t, corregido: false };
+  const fuera = t.replace(RE_FALTANTE, (_, a, b, c, d, e) => `${a}${b}${c}${d}${e}${total - ofrece}`);
+  return { texto: fuera, corregido: true, antes: dice, despues: total - ofrece };
+}
+
 // Va al final de las instrucciones del sistema (index.js) y manda sobre las
 // secciones de datos/instrucciones.txt que todavía le piden sumar.
 const INSTRUCCION = `
@@ -201,4 +218,4 @@ const INSTRUCCION = `
 </cuenta_la_escribe_el_codigo>
 `;
 
-module.exports = { tieneMarca, escribir, totalDelTexto, ajustarPago, sinConfirmacion, INSTRUCCION };
+module.exports = { tieneMarca, escribir, totalDelTexto, ajustarPago, sinConfirmacion, corregirFaltante, INSTRUCCION };

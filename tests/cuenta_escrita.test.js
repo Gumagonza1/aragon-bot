@@ -167,6 +167,27 @@ test('sinConfirmacion: respeta lo que va antes de un ===SEPARAR=== y lo que sigu
   assert.strictEqual(ce.sinConfirmacion('sin bloque', { pagaCon: 1, total: 2 }), 'sin bloque');
 });
 
+test('corregirFaltante: las frases reales del historial quedan igual cuando la resta está bien', () => {
+  for (const f of [
+    'Tu total es $231 pero mencionaste $200, faltan $31. ¿Con cuánto vas a pagar?',
+    'Tu total es de $262 pero mencionaste $250, faltan $12. ¿Con cuánto vas a pagar?',
+  ]) assert.deepStrictEqual(ce.corregirFaltante(f), { texto: f, corregido: false });
+});
+
+test('corregirFaltante: si la IA restó mal, el código pone la diferencia', () => {
+  const r = ce.corregirFaltante('Tu total es $540 pero mencionaste $500, faltan $60. ¿Con cuánto vas a pagar?');
+  assert.strictEqual(r.texto, 'Tu total es $540 pero mencionaste $500, faltan $40. ¿Con cuánto vas a pagar?');
+  assert.deepStrictEqual([r.corregido, r.antes, r.despues], [true, 60, 40]);
+  assert.strictEqual(ce.corregirFaltante('Tu total sería de $1,024 y me dices $1,000, faltarían $4').texto,
+    'Tu total sería de $1,024 y me dices $1,000, faltarían $24');
+});
+
+test('corregirFaltante: sin la frase o con un monto que sí alcanza no toca nada', () => {
+  assert.strictEqual(ce.corregirFaltante('¡Listo! Comenzaremos a prepararlo.').corregido, false);
+  assert.strictEqual(ce.corregirFaltante('Tu total es $200 y pagas con $500, faltan $0').corregido, false);
+  assert.strictEqual(ce.corregirFaltante(null).texto, '');
+});
+
 test('la instrucción para la IA menciona la marca y el campo cuenta', () => {
   assert.ok(ce.INSTRUCCION.includes('[CUENTA]'));
   assert.ok(ce.INSTRUCCION.includes('"cuenta"'));

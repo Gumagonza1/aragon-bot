@@ -10,9 +10,12 @@ const {
     TIMEOUT_RESPALDO_MS,
     TIMEOUT_TERCERO_MS,
     TIMEOUT_LISTA_MS,
-    siguientesEnLista,
+    ESPERA_CARRERA_MS,
+    MAX_EN_VUELO,
+    ordenEnLista,
     leerListaModelos,
 } = require('../src/bot/cadena_modelos');
+const { crearDisyuntor } = require('../src/bot/disyuntor_modelos');
 
 const MODELOS = { principal: 'gemini-3.8-flash', respaldo: 'gemini-2.5-pro', respaldo503: 'gemini-3.5-flash' };
 
@@ -28,7 +31,8 @@ const cuelgue = () => new Promise(() => {});
 
 /**
  * Un Gemini de mentira: cada modelo responde según su guion, una entrada por llamada
- * ('ok', '503', 'cuelga' o un Error). Guarda a quién se le preguntó.
+ * ('ok', '503', 'cuelga', 'tardaN' = ok a los N ms, '503trasN' = 503 a los N ms, o un
+ * Error). Guarda a quién se le preguntó.
  */
 function geminiFalso(guiones) {
     const llamadas = [];
@@ -41,6 +45,10 @@ function geminiFalso(guiones) {
         if (paso === 'ok') return { modelo };
         if (paso === '503') throw error503();
         if (paso === 'cuelga') return cuelgue();
+        const tarda = /^tarda(\d+)$/.exec(paso);
+        if (tarda) return new Promise((r) => setTimeout(() => r({ modelo }), Number(tarda[1])));
+        const tarde503 = /^503tras(\d+)$/.exec(paso);
+        if (tarde503) return new Promise((_, rej) => setTimeout(() => rej(error503()), Number(tarde503[1])));
         throw paso;
     };
     return { llamarModelo, llamadas };
@@ -243,7 +251,7 @@ const P = 'gemini-3.8-flash';
 const LISTA = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-4-carbon'];
 const [LITE, HYDROGEN, CARBON] = LISTA;
 
-function armarLista(guiones, { fijos = new Map(), respaldos = LISTA, timeoutsMs = [40, 40, 40, 40] } = {}) {
+function armarLista(guiones, { fijos = new Map(), respaldos = LISTA, timeoutsMs = [40, 40, 40, 40], esperaCarreraMs } = {}) {
     const gemini = geminiFalso(guiones);
     const logs = [];
     const llamar = crearLlamadaConRespaldos({
@@ -254,6 +262,7 @@ function armarLista(guiones, { fijos = new Map(), respaldos = LISTA, timeoutsMs 
         llamarModelo: gemini.llamarModelo,
         fijos,
         timeoutsMs,
+        esperaCarreraMs,
         log: (m) => logs.push(m),
     });
     return { llamar, llamadas: gemini.llamadas, fijos, logs };
@@ -292,12 +301,20 @@ test('con lista: si los cuatro fallan sale el último error, cuatro intentos sin
     assert.deepStrictEqual(llamadas, [P, LITE, HYDROGEN, CARBON]);
 });
 
-test('con lista y conversación fija en lite: si lite falla siguen los demás respaldos y el principal al final', async () => {
+test('con lista y conversación fija en lite: si lite falla, primero el principal y los caros al final', async () => {
     const fijos = new Map([['k', LITE]]);
     const { llamar, llamadas } = armarLista({ [LITE]: ['503'], [HYDROGEN]: ['503'], [CARBON]: ['503'] }, { fijos });
     assert.deepStrictEqual(await llamar('hola', 'k'), { modelo: P });
-    assert.deepStrictEqual(llamadas, [LITE, HYDROGEN, CARBON, P]);
+    assert.deepStrictEqual(llamadas, [LITE, P]);
     assert.strictEqual(fijos.has('k'), false, 'si contesta el principal, la conversación se desfija');
+});
+
+test('con lista y conversación fija en lite: si fallan lite y el principal, siguen hydrogen y carbon', async () => {
+    const fijos = new Map([['k', LITE]]);
+    const { llamar, llamadas } = armarLista({ [LITE]: ['503'], [P]: ['503'], [HYDROGEN]: ['503'] }, { fijos });
+    assert.deepStrictEqual(await llamar('hola', 'k'), { modelo: CARBON });
+    assert.deepStrictEqual(llamadas, [LITE, P, HYDROGEN, CARBON]);
+    assert.strictEqual(fijos.get('k'), CARBON);
 });
 
 test('con lista: una conversación fija sigue en su modelo mientras conteste', async () => {
@@ -323,13 +340,19 @@ test('lista con el principal o repetidos: no se le pregunta dos veces al mismo',
     assert.deepStrictEqual(llamadas, [P, LITE, HYDROGEN]);
 });
 
-test('siguientesEnLista: respaldos en orden, el principal al final, sin el que falló', () => {
-    assert.deepStrictEqual(siguientesEnLista(P, P, LISTA), LISTA);
-    assert.deepStrictEqual(siguientesEnLista(HYDROGEN, P, LISTA), [LITE, CARBON, P]);
+test('ordenEnLista: empieza en el modelo de inicio y sigue principal → respaldos, sin repetir', () => {
+    assert.deepStrictEqual(ordenEnLista(P, P, LISTA), [P, ...LISTA]);
+    assert.deepStrictEqual(ordenEnLista(LITE, P, LISTA), [LITE, P, HYDROGEN, CARBON]);
+    assert.deepStrictEqual(ordenEnLista(HYDROGEN, P, LISTA), [HYDROGEN, P, LITE, CARBON]);
 });
 
-test('con lista y esperas de verdad: 30 s a cada modelo, 2 minutos en el peor caso', async (t) => {
+test('las esperas de la carrera: 12 s para que entre el siguiente y dos llamadas a la vez', () => {
     assert.strictEqual(TIMEOUT_LISTA_MS, 30000);
+    assert.strictEqual(ESPERA_CARRERA_MS, 12000);
+    assert.strictEqual(MAX_EN_VUELO, 2);
+});
+
+test('carrera con esperas de verdad y los cuatro colgados: entran a los 0, 12, 42 y 54 s y se rinde a los 84 s', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const gemini = geminiFalso({ [P]: ['cuelga'], [LITE]: ['cuelga'], [HYDROGEN]: ['cuelga'], [CARBON]: ['cuelga'] });
     const llamar = crearLlamadaConRespaldos({
@@ -337,20 +360,145 @@ test('con lista y esperas de verdad: 30 s a cada modelo, 2 minutos en el peor ca
     });
     let error = null;
     const p = llamar('hola', 'k').catch((e) => { error = e; });
-    const avanzar = async (ms) => {
-        t.mock.timers.tick(ms);
-        for (let i = 0; i < 5; i++) await Promise.resolve();
+    let reloj = 0;
+    const hasta = async (ms) => {
+        t.mock.timers.tick(ms - reloj);
+        reloj = ms;
+        for (let i = 0; i < 10; i++) await Promise.resolve();
     };
-    for (let i = 1; i <= 3; i++) {
-        await avanzar(29999);
-        assert.strictEqual(gemini.llamadas.length, i);
-        await avanzar(1);
-        assert.strictEqual(gemini.llamadas.length, i + 1);
-    }
-    await avanzar(29999);
+
+    await hasta(11999);
+    assert.deepStrictEqual(gemini.llamadas, [P]);
+    await hasta(12000);
+    assert.deepStrictEqual(gemini.llamadas, [P, LITE], 'a los 12 s sin respuesta entra lite sin soltar al principal');
+    await hasta(29999);
+    assert.strictEqual(gemini.llamadas.length, 2, 'nunca más de dos a la vez');
+    await hasta(30000);
+    assert.strictEqual(gemini.llamadas.length, 2, 'el principal se rinde, pero lite sigue: hydrogen espera');
+    await hasta(41999);
+    assert.strictEqual(gemini.llamadas.length, 2);
+    await hasta(42000);
+    assert.deepStrictEqual(gemini.llamadas, [P, LITE, HYDROGEN]);
+    await hasta(53999);
+    assert.strictEqual(gemini.llamadas.length, 3);
+    await hasta(54000);
+    assert.deepStrictEqual(gemini.llamadas, [P, LITE, HYDROGEN, CARBON]);
+    await hasta(83999);
     assert.strictEqual(error, null);
-    await avanzar(1);
+    await hasta(84000);
     await p;
     assert.match(String(error && error.message), /^Timeout: gemini-4-carbon tardó más de 30 segundos/);
-    assert.deepStrictEqual(gemini.llamadas, [P, LITE, HYDROGEN, CARBON]);
+    assert.strictEqual(gemini.llamadas.length, 4, 'nunca repite un modelo');
+});
+
+// ─── Carrera escalonada (8-dic-2026) ───
+
+// Esperas cortas: el siguiente entra a los 20 ms y cada intento se rinde a los 200 ms.
+const CARRERA = { esperaCarreraMs: 20, timeoutsMs: [200, 200, 200, 200] };
+const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('carrera: el principal lento no se suelta; si lite contesta primero gana lite y la conversación queda en él', async () => {
+    const { llamar, llamadas, fijos, logs } = armarLista({ [P]: ['tarda80'], [LITE]: ['tarda5'] }, CARRERA);
+    assert.deepStrictEqual(await llamar('hola', 'k'), { modelo: LITE });
+    assert.deepStrictEqual(llamadas, [P, LITE]);
+    assert.strictEqual(fijos.get('k'), LITE);
+    assert.ok(logs.some((l) => l.includes(`🏁 ${P} lleva 0.02 s sin contestar → también se le pregunta a ${LITE}`)));
+    await dormir(100); // la respuesta tardía del principal no truena nada
+});
+
+test('carrera: si el principal contesta antes que lite, gana el principal y no se fija nada', async () => {
+    const { llamar, llamadas, fijos } = armarLista({ [P]: ['tarda40'], [LITE]: ['tarda150'] }, CARRERA);
+    assert.deepStrictEqual(await llamar('hola', 'k'), { modelo: P });
+    assert.deepStrictEqual(llamadas, [P, LITE]);
+    assert.strictEqual(fijos.size, 0);
+    await dormir(160);
+});
+
+test('carrera: si el principal contesta antes de la espera, no se le pregunta a nadie más', async () => {
+    const { llamar, llamadas } = armarLista({ [P]: ['tarda5'] }, CARRERA);
+    assert.deepStrictEqual(await llamar('hola', 'k'), { modelo: P });
+    await dormir(40);
+    assert.deepStrictEqual(llamadas, [P]);
+});
+
+test('carrera: si lite da 503 mientras el principal sigue corriendo, hydrogen no entra al momento', async () => {
+    // El principal contesta a los 30 ms; hydrogen entraría hasta los 40 (20 + 20).
+    const { llamar, llamadas } = armarLista({ [P]: ['tarda30'], [LITE]: ['503'] }, CARRERA);
+    assert.deepStrictEqual(await llamar('hola', 'k'), { modelo: P });
+    await dormir(40);
+    assert.deepStrictEqual(llamadas, [P, LITE]);
+});
+
+test('carrera: lite con 503 y el principal sigue colgado → hydrogen entra 20 ms después', async () => {
+    const { llamar, llamadas } = armarLista({ [P]: ['cuelga'], [LITE]: ['503'], [HYDROGEN]: ['tarda5'] }, CARRERA);
+    assert.deepStrictEqual(await llamar('hola', 'k'), { modelo: HYDROGEN });
+    assert.deepStrictEqual(llamadas, [P, LITE, HYDROGEN]);
+});
+
+test('carrera: un error que no es pasajero no lanza más modelos, pero espera al que sigue corriendo', async () => {
+    const malo = Object.assign(new Error('400 INVALID_ARGUMENT'), { status: 400 });
+    const { llamar, llamadas } = armarLista({ [P]: ['tarda40'], [LITE]: [malo] }, CARRERA);
+    assert.deepStrictEqual(await llamar('hola', 'k'), { modelo: P });
+    assert.deepStrictEqual(llamadas, [P, LITE]);
+});
+
+test('carrera: un error que no es pasajero y nada más corriendo sale al momento', async () => {
+    const malo = Object.assign(new Error('400 INVALID_ARGUMENT'), { status: 400 });
+    const { llamar, llamadas } = armarLista({ [P]: [malo] }, CARRERA);
+    await assert.rejects(llamar('hola', 'k'), /INVALID_ARGUMENT/);
+    await dormir(40);
+    assert.deepStrictEqual(llamadas, [P]);
+});
+
+// ─── Carrera con disyuntor ───
+
+function armarConDisyuntor(guiones, { fijos = new Map(), disyuntor } = {}) {
+    const logs = [];
+    const d = disyuntor ?? crearDisyuntor({ log: (m) => logs.push(m) });
+    const gemini = geminiFalso(guiones);
+    const llamar = crearLlamadaConRespaldos({
+        principal: P, respaldo: 'x', respaldo503: 'y', respaldos: LISTA,
+        llamarModelo: gemini.llamarModelo, fijos, ...CARRERA, disyuntor: d, log: (m) => logs.push(m),
+    });
+    return { llamar, llamadas: gemini.llamadas, fijos, logs, disyuntor: d };
+}
+
+test('disyuntor: dos 503 del principal y la tercera conversación ya no lo espera', async () => {
+    const { llamar, llamadas, logs, fijos } = armarConDisyuntor({ [P]: ['503'] });
+    await llamar('hola', 'k1');
+    await llamar('hola', 'k2');
+    assert.deepStrictEqual(llamadas, [P, LITE, P, LITE]);
+    assert.ok(logs.some((l) => l.includes(`🔌 ${P} falló 2 veces en 3 min: se salta 5 min`)));
+    assert.deepStrictEqual(await llamar('hola', 'k3'), { modelo: LITE });
+    assert.deepStrictEqual(llamadas.slice(4), [LITE], 'la tercera va directo a lite');
+    assert.strictEqual(fijos.get('k3'), LITE);
+    assert.ok(logs.some((l) => l.includes(`🔌 ${P} en pausa por fallas recientes: se salta`)));
+});
+
+test('disyuntor: si todos están en pausa se le pregunta igual al primero, nunca se deja al cliente sin intento', async () => {
+    const d = crearDisyuntor({ log: () => {} });
+    for (const m of [P, ...LISTA]) { d.registrarFalla(m); d.registrarFalla(m); }
+    const { llamar, llamadas } = armarConDisyuntor({}, { disyuntor: d });
+    assert.deepStrictEqual(await llamar('hola', 'k'), { modelo: P });
+    assert.deepStrictEqual(llamadas, [P]);
+});
+
+test('disyuntor: los timeouts del principal también lo ponen en pausa, aunque haya ganado lite', async () => {
+    const { llamar, llamadas } = armarConDisyuntor({ [P]: ['cuelga'], [LITE]: ['tarda5'] });
+    await llamar('hola', 'k1');
+    await dormir(220); // el principal se rinde a los 200 ms: primera falla
+    await llamar('hola', 'k2');
+    await dormir(220); // segunda falla: pausa
+    assert.deepStrictEqual(await llamar('hola', 'k3'), { modelo: LITE });
+    assert.deepStrictEqual(llamadas, [P, LITE, P, LITE, LITE]);
+});
+
+test('disyuntor: la respuesta tardía de un modelo que perdió la carrera cuenta como que contestó', async () => {
+    const d = crearDisyuntor({ log: () => {} });
+    d.registrarFalla(P);
+    const { llamar } = armarConDisyuntor({ [P]: ['tarda60'], [LITE]: ['tarda5'] }, { disyuntor: d });
+    assert.deepStrictEqual(await llamar('hola', 'k1'), { modelo: LITE });
+    await dormir(80); // el principal contesta a los 60 ms y le borra la falla de antes
+    d.registrarFalla(P);
+    assert.strictEqual(d.puedeIntentar(P), true);
 });

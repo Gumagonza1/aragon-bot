@@ -29,6 +29,7 @@ const { construirChatId, resolverTelefono } = require('./chat_id');
 const { crearVigilante, FALLOS_PARA_RENDIRSE } = require('./vigilante_chrome');
 const { descargarMediaConReintentos, MEDIA_MAX_INTENTOS } = require('./descargar_media');
 const { crearLlamadaConRespaldos, leerListaModelos } = require('./cadena_modelos');
+const { crearDisyuntor } = require('./disyuntor_modelos');
 const { admiteThinkingLevel, thinkingConfigPara, NIVEL_RAZONAMIENTO } = require('../utilidades/config_gemini');
 const { decidirFromMeNoReconocido, WARMUP_POST_ARRANQUE_S } = require('./deteccion_pausa');
 const ubicacionGuardada = require('./ubicacion_guardada');
@@ -617,8 +618,9 @@ async function llamarModelo(contenido, modelo = MODEL_PRINCIPAL) {
 }
 
 // Le pregunta a la IA con el principal y luego los respaldos: la lista del .env en su
-// orden o, sin lista, el respaldo que toca según la falla (503 o timeout) y el otro.
-// Ver cadena_modelos.js.
+// orden, en carrera escalonada y saltando a los modelos que el disyuntor tiene en
+// pausa, o, sin lista, el respaldo que toca según la falla (503 o timeout) y el otro.
+// Ver cadena_modelos.js y disyuntor_modelos.js.
 const conversacionesFallback = new Map(); // memKey → modelo en que quedó la conversación tras un timeout/503
 const llamarModeloConFallback = crearLlamadaConRespaldos({
     llamarModelo,
@@ -627,6 +629,7 @@ const llamarModeloConFallback = crearLlamadaConRespaldos({
     respaldo503: MODEL_FALLBACK_503,
     respaldos: MODELOS_RESPALDO,
     fijos: conversacionesFallback,
+    disyuntor: crearDisyuntor(),
 });
 
 // Modelo para tareas internas (pre-clasificador de inyección, perfiles de cliente).
@@ -2549,7 +2552,7 @@ client.on('message_create', async msg => {
             // ✋ Si escribió durante el buffer de este turno, ni se llama a la IA
             if (soltarTurno()) return;
 
-            // ⏱️ Llamada a IA: principal 30 s y luego los respaldos (cadena_modelos.js)
+            // ⏱️ Llamada a IA: principal y respaldos en carrera escalonada (cadena_modelos.js)
             // Sin esto, si Gemini no responde el bot se congela para siempre
             const contenidoIA = imagenData ? [prompt, imagenData] : prompt;
             // Si truena o se satura, otra vez unos segundos después (reintento_ia.js).

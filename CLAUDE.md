@@ -59,6 +59,8 @@ Incoming message
   → extract media / GPS / catalog data
   → 15-second buffer (merges rapid follow-up messages per customer)
   → Gemini AI call (model chain principal → fallbacks in a staggered race, skipping paused models; one more try 5 s later if it throws — src/bot/reintento_ia.js; retry on empty response)
+  → order review (src/bot/pedido_escrito.js): a product that isn't on the menu or has no price, a meat that isn't the product's, a confirmation without products or with other products than the last bill → one more AI call with a system notice saying what failed
+  → the code writes the product lines of the ORDEN CONFIRMADA from `orden.items` (the AI only writes `[PEDIDO]`)
   → if response contains "ORDEN CONFIRMADA":
       notify all admins → register receipt in Loyverse
   → send response (split on `===SEPARAR===` for multi-part messages)
@@ -83,6 +85,14 @@ The AI must produce the following marker for order auto-registration to trigger:
 ```
 The full block is parsed by `loyverse_integration.js` to extract items, modifiers, delivery cost, payment method, and customer phone.
 
+### One single order list (`src/bot/pedido_escrito.js`, Antonio 8-dic-2026)
+
+The AI no longer writes the product lines of the ORDEN CONFIRMADA. Under `🌮 PEDIDO:` it writes the mark `[PEDIDO]` and puts the list in `orden.items` (one row per product and per preparation, exact menu name, `mods` comma-separated). `preparar()` swaps the mark for `- qty name (mods)` lines, and that same list is what the bill (`[CUENTA]`) and the Loyverse ticket use, so what the customer reads is what the kitchen gets. If the AI still writes the lines, they are replaced by the code's; if it confirms without a list, the list is built from the order sheet (`estado_pedido`) and the admin is told. A row with two preparations (`2 Planchada (1 natural, 1 con todo)`) is split in two.
+
+Before anything is sent, `revisar()` looks for: a product that isn't on the menu (`no_esta`) or matches several (`ambiguo`), a product with price 0 (`sin_precio`), a meat in the parentheses that isn't the one in the product name (`carne_distinta`), a confirmation without products (`sin_lista`), `orden_confirmada: true` with no ORDEN CONFIRMADA block in the text (`sin_bloque`) and a confirmation whose products differ from the last bill the customer saw (`no_es_la_cuenta`, kept in memory for 3 h; only compared when that bill was written by the code). With any of those the AI is asked once more with a system notice; the second answer is used only if it has fewer problems. What is still wrong goes to the admin.
+
+The rule the AI follows (`<pedido_lo_escribe_el_codigo>`) lives in the code and is appended to the system prompt after `instrucciones.txt`; `docs/parche-prompt-pedido-escrito.patch` updates the examples of the prompt to match. `orden` is a required field of the response schema (it may be null): while it was optional, `gemini-3.1-flash-lite` wrote `[PEDIDO]` and skipped the field in 5 of 60 test confirmations (0 of 63 once required).
+
 ### Loyverse integration (`loyverse_integration.js`)
 
 Key exported functions:
@@ -91,12 +101,12 @@ Key exported functions:
 - `reembolsarRecibo(receiptNumber)` — refunds a receipt via `POST /receipts/{n}/refund` (searches last 90 days, validates it's not already refunded)
 
 Processing steps:
-1. Parse order text → match product names to IDs from `datos/menu.csv`
-2. Score and select modifiers from `datos/loyverse_item_modifiers.json` (see scoring below)
+1. Parse order text → resolve each product name against `datos/menu.csv` (`src/integraciones/producto_menu.js`): same words → the parentheses complete the name ("Taco" + "tripa" = Taco de tripa) → the only product that contains it → the name plus an instruction ("Taco de asada sin cebolla"). It never guesses: an ambiguous name ("Agua de jamaica" without size) or one that isn't on the menu resolves to nothing. Supplies (rows without category) and the delivery items are not sellable products. There is no product or meat list in the code: a new product is a row in `menu.csv` (plus regenerating the modifier map if it has modifiers) and a restart
+2. Score and select modifiers from `datos/loyverse_item_modifiers.json` (`src/integraciones/modificadores_ticket.js`, see scoring below). One option per group, except: every meat of a "revuelto" product, and every "sin …" the customer said ("sin frijol, sin picante" → both options). What has no modifier in Loyverse ("sin queso", "sin asiento") goes to the line note
 3. Detect delivery cost → map to delivery-zone line item
 4. Find or create customer by phone via Loyverse API
 5. Detect payment method by regex on order text
-6. POST receipt to Loyverse → return receipt number and total
+6. POST receipt to Loyverse → return receipt number and total. A line whose product couldn't be resolved is not charged: it is written in the receipt note (`REVISAR, NO ESTA EN EL MENU: …`), returned in `sin_resolver`, and the admin gets an alert. If no receipt could be created at all, the admin is told to register the sale by hand
 
 **Modifier scoring algorithm** (higher score wins per group):
 - 1000 pts — exact match

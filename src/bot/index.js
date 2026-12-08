@@ -44,6 +44,7 @@ const modoPruebaMod  = require('./modo_prueba');
 const modoPrueba     = modoPruebaMod.crearModoPrueba();
 const cuenta         = require('./cuenta');
 const cuentaEscrita  = require('./cuenta_escrita');
+const pedidoEscrito  = require('./pedido_escrito');
 const descuentos     = require('./descuentos');
 const pedidoAdicional = require('./pedido_adicional');
 const { crearServicioAdicional } = require('./servicio_adicional');
@@ -490,7 +491,7 @@ function buildSchemaAndConfig() {
             orden: {
                 type: Type.OBJECT,
                 nullable: true,
-                description: 'Datos estructurados de la orden. null a menos que orden_confirmada sea true.',
+                description: 'Datos estructurados de la orden. OBLIGATORIO (nunca null) cuando orden_confirmada es true: de "items" salen los renglones de [PEDIDO], el ticket y el cobro. null en los demás mensajes.',
                 properties: {
                     items: {
                         type: Type.ARRAY,
@@ -572,7 +573,10 @@ function buildSchemaAndConfig() {
                 description: 'true SOLO en los turnos de un PEDIDO ADICIONAL (<pedido_adicional>): lo que el cliente agrega a un pedido ya confirmado, su cuenta y su ORDEN CONFIRMADA.'
             }
         },
-        required: ['texto', 'orden_confirmada', 'pedir_humano']
+        // "orden" va siempre (aunque sea null): desde que la IA escribe [PEDIDO] en
+        // vez de los renglones, un modelo chico se saltaba el campo al confirmar
+        // (5 de 60 confirmaciones de prueba con gemini-3.1-flash-lite, 8-dic-2026) y no había pedido que escribir.
+        required: ['texto', 'orden_confirmada', 'orden', 'pedir_humano']
     };
 
     // Sin temperature/topP/topK: Google los dio de baja (ver config_gemini.js).
@@ -589,8 +593,10 @@ const SYSTEM_INSTRUCTION =
     'Responde SIEMPRE en JSON con la estructura {texto, orden_confirmada, orden, cuenta, estado_delta, pedir_humano, pedido_adicional}.\n\n' +
     instrucciones +
     // Al final, para que mande sobre las secciones de instrucciones.txt que
-    // todavía piden sumar (ver cuenta_escrita.js).
-    cuentaEscrita.INSTRUCCION;
+    // todavía piden sumar (ver cuenta_escrita.js) o escribir los renglones de
+    // la ORDEN CONFIRMADA (ver pedido_escrito.js).
+    cuentaEscrita.INSTRUCCION +
+    pedidoEscrito.INSTRUCCION;
 
 // Función helper que reemplaza a model.generateContent() — pasa modelo y config por llamada (SDK nuevo)
 async function llamarModelo(contenido, modelo = MODEL_PRINCIPAL) {
@@ -2597,6 +2603,44 @@ client.on('message_create', async msg => {
                 }
             }
 
+            // 🧾 Un pedido que no cuadra (pedido_escrito.js): un producto que no es
+            // del menú o no tiene precio, una carne que no es la del nombre, una
+            // confirmación sin productos o con otros que los de la última cuenta.
+            // Se pide otra respuesta una vez, diciéndole qué falló. Si no mejora
+            // sigue la primera, y el admin se entera: aquí, o donde ya se avisa
+            // (la cuenta sin total, el ticket con el renglón en la nota).
+            if (text) {
+                try {
+                    const vista = pedidoEscrito.cuentaVista(memKey);
+                    const ctxRevision = { cuentaVista: vista?.huella || null, cuentaVistaTexto: vista?.texto || '' };
+                    let revision = pedidoEscrito.revisar(respuestaJSON, text, ctxRevision);
+                    if (revision.problemas.length) {
+                        console.log(`🧾 Pedido por revisar de ${memKey} (${revision.problemas.map(p => p.tipo).join(', ')}): se pide otra respuesta`);
+                        let otra = null;
+                        try {
+                            otra = leerRespuestaIA(await llamarModeloConFallback(
+                                pedidoEscrito.conAviso(contenidoIA, pedidoEscrito.aviso(revision.problemas)), memKey));
+                        } catch (eOtra) {
+                            console.log(`⚠️ No hubo segunda respuesta para el pedido de ${memKey}: ${eOtra.message}`);
+                        }
+                        const otroTexto = otra?.text && !limpiezaSalida.revisar(otra.text) ? limpiezaSalida.limpiar(otra.text) : '';
+                        const otraRevision = otroTexto ? pedidoEscrito.revisar(otra.json, otroTexto, ctxRevision) : null;
+                        if (otraRevision && pedidoEscrito.mejora(revision, otraRevision)
+                            && !transferenciaSinPedido.esFalsa({ textoIA: otroTexto, ...sinPedido })) {
+                            respuestaJSON = otra.json; text = otroTexto; revision = otraRevision;
+                            console.log(`🧾 La segunda respuesta de ${memKey} ${revision.problemas.length ? 'mejoró' : 'ya cuadra'}`);
+                        }
+                        const paraElAdmin = pedidoEscrito.resumen(revision.problemas);
+                        if (paraElAdmin) {
+                            notificarAdmin(`🧾 *Revisa este pedido* — ${nombreFull} (${chatId})\n${paraElAdmin}\n` +
+                                `Se le pidió otra respuesta a la IA y siguió igual.`).catch(() => {});
+                        }
+                    }
+                } catch (eRev) {
+                    console.error('⚠️ Falló la revisión del pedido:', eRev.message);
+                }
+            }
+
             // ✋ Si escribió mientras la IA pensaba, esta respuesta ya no va. De
             // aquí en adelante el turno contesta pase lo que pase.
             if (soltarTurno()) return;
@@ -2623,7 +2667,28 @@ client.on('message_create', async msg => {
             // este turno tienen que estar dentro para poder sumarlos.
             if (respuestaJSON?.estado_delta) {
                 estadoPedido.actualizarDesdeJSON(memKey, respuestaJSON.estado_delta);
-            } else {
+            }
+
+            // 🧾 UNA SOLA LISTA (pedido_escrito.js): los nombres quedan como en el
+            // menú, un renglón con dos preparaciones se parte, y los renglones de la
+            // ORDEN CONFIRMADA se escriben desde `orden.items`, la misma lista del
+            // ticket y de la cuenta. Va antes del respaldo por regex de la ficha,
+            // que lee esos renglones del texto.
+            try {
+                const pedido = pedidoEscrito.preparar(respuestaJSON, text, { ficha: estadoPedido.get(memKey).productos });
+                text = pedido.texto;
+                if (pedido.marcaSuelta) console.log(`🧾 La IA puso [PEDIDO] fuera de una confirmación con ${memKey}: se quitó`);
+                if (pedido.deLaFicha) {
+                    console.log(`🧾 ${memKey} confirmó sin lista: se armó con lo anotado en la plática`);
+                    notificarAdmin(`🧾 *Confirmación sin lista* — ${nombreFull} (${chatId})\n` +
+                        `La IA confirmó sin decir los productos. El pedido se armó con lo anotado en la plática; revísalo.`).catch(() => {});
+                }
+            } catch (ePed) {
+                console.error('⚠️ Falló el armado de la lista del pedido:', ePed.message);
+                text = pedidoEscrito.quitarMarca(text);
+            }
+
+            if (!respuestaJSON?.estado_delta) {
                 estadoPedido.actualizar(memKey, text); // fallback regex
             }
 
@@ -2712,6 +2777,9 @@ client.on('message_create', async msg => {
                         });
                         text = r.texto;
                         totalCuenta = r.total;
+                        // Lo que se le cobró en esta cuenta: si confirma en otro mensaje,
+                        // tiene que ser lo mismo (pedido_escrito.revisar).
+                        pedidoEscrito.anotarCuenta(memKey, lista);
                         console.log(`🧮 Cuenta escrita por el código para ${memKey}: subtotal $${r.subtotal}, ` +
                             `envío ${r.envio ?? '?'}${r.envioDeLaIA ? ' (de la IA)' : ''}, descuento $${r.descuento}, ` +
                             `total ${r.total ?? 'sin total'}`);
@@ -2729,6 +2797,9 @@ client.on('message_create', async msg => {
                                 `\nSe le mandó sin total; revisa el chat.`).catch(() => {});
                         }
                     } else {
+                        // Una cuenta que escribió la IA (sin [CUENTA]): no se sabe bien qué
+                        // lista mostró, así que la anterior ya no sirve para comparar.
+                        pedidoEscrito.olvidarCuenta(memKey);
                         const c = cuenta.calcular(items, { envio: envioDelPedido,
                             descuentoPct: descuento?.aplica ? descuento.porcentaje : undefined });
 
@@ -2918,6 +2989,7 @@ client.on('message_create', async msg => {
                 } catch(eFt) { console.log('⚠️ Error guardando fine-tuning:', eFt.message); }
 
                 estadoPedido.setConfirmada(memKey);
+                pedidoEscrito.olvidarCuenta(memKey);
                 // Teléfono real para el recibo de Loyverse, el aviso al admin y la
                 // entrega. resolverTelefono usa lidMap; si aún no hay entrada (o el
                 // chat es @lid y devuelve el propio LID), se intenta resolver una
@@ -3010,6 +3082,13 @@ client.on('message_create', async msg => {
                             console.log(`✅ Loyverse: #${ordenLoyverse.receipt_number}`);
                             await notificarAdmin(`✅ Ticket Loyverse: #${ordenLoyverse.receipt_number}` +
                                 `${adicionalDe ? ` (adicional del #${adicionalDe})` : ''}\n💰 Total: $${ordenLoyverse.total}`);
+                            // Un renglón que no es del menú no se cobra ni lleva modificadores:
+                            // va escrito en la nota del ticket y aquí se avisa (antes se perdía).
+                            if (ordenLoyverse.sin_resolver?.length) {
+                                notificarAdmin(`🧾 *Ticket #${ordenLoyverse.receipt_number} con un renglón sin producto* — ${nombreFull}\n` +
+                                    ordenLoyverse.sin_resolver.map(x => `• ${x.cantidad} ${x.texto}`).join('\n') +
+                                    `\nNo está en el menú: no se cobró y va escrito en la nota del ticket. Revisa el pedido.`).catch(() => {});
+                            }
 
                             // La cadena de la sesión: si agrega algo más, se liga a esta.
                             adicional.registrarTicket(memKey, {
@@ -3149,6 +3228,11 @@ client.on('message_create', async msg => {
                             }
                         } else {
                             console.log('⚠️ No se pudo crear orden en Loyverse');
+                            // Sin ticket la cocina no se entera: que lo sepa el admin.
+                            notificarAdmin(`⚠️ *Venta no registrada en Loyverse*\n` +
+                                `Cliente: ${nombreFull} (${chatId})\n` +
+                                `No se pudo crear el ticket (ningún producto del menú en la lista, o Loyverse no contestó). ` +
+                                `Al cliente ya se le confirmó: regístralo a mano.`).catch(() => {});
                         }
                     } catch (eLoy) {
                         console.error('❌ Error Loyverse:', eLoy.message);

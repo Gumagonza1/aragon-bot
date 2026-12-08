@@ -82,7 +82,8 @@ function calcular(items, op = {}) {
     const nombre   = String(it?.name || '').trim();
     if (!nombre) return;
 
-    const prod = buscar(nombre);
+    // Con las instrucciones: "Planchada (asada, con todo)" es Planchada de asada.
+    const prod = buscar(nombre, it?.mods);
     const sinCosto = !!prod && prod.precio === 0 && EXTRA_SIN_COSTO.test(prod.nombre);
     // Fuera de los extras, precio 0 es "se cotiza aparte" en el catálogo, no
     // gratis: tampoco se puede tarificar solo.

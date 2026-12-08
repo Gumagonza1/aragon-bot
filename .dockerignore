@@ -17,3 +17,9 @@ setup_ssh*.ps1
 .env
 .git
 .gitignore
+# datos/ trae tokens, la CLABE y las conversaciones de los clientes. Los
+# compose la montan desde el host (./datos:/app/datos) y esa montura tapa la
+# copia de la imagen, así que el bot nunca la lee: solo quedaba guardada
+# dentro de la imagen. Con la barra solo se excluye la de la raíz; src/datos/
+# es código y sí entra.
+/datos

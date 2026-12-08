@@ -44,6 +44,12 @@
 // humano que mandar otro número equivocado.
 
 const { buscarProducto } = require('../integraciones/loyverse');
+const descuentos = require('./descuentos');
+
+// Los extras del catálogo en $0 ("Extra guacamole", "Extra Cebollita"…) van sin
+// costo: así lo dice el prompt ("confírmalo como incluido sin costo") y así los
+// cobra el ticket. El "Extra" a secas no: ese es de precio abierto, como "Agua".
+const EXTRA_SIN_COSTO = /^extra\s+\S/i;
 
 /**
  * Tarifa los renglones de un pedido.
@@ -54,39 +60,48 @@ const { buscarProducto } = require('../integraciones/loyverse');
  *                                    `null`/`undefined` = el código NO lo sabe;
  *                                    `0` = se sabe que es gratis. No es lo mismo.
  * @param {number} [op.descuento=0]   monto a restar, ya calculado
+ * @param {number} [op.descuentoPct]  porcentaje sobre los alimentos (ver descuentos.js);
+ *                                    si viene, manda sobre `descuento`
+ * @param {function} [op.buscar]      buscador de productos (para las pruebas)
  * @returns {{subtotal:number, envio:number|null, envioConocido:boolean,
  *            descuento:number, total:number|null, totalCon:function,
  *            renglones:Array, sinPrecio:Array, completa:boolean}}
+ *          Cada renglón y cada sinPrecio lleva `i`, su lugar en `items`.
  */
 function calcular(items, op = {}) {
   const envioConocido = op.envio !== null && op.envio !== undefined
     && Number.isFinite(Number(op.envio));
-  const envio     = envioConocido ? Math.max(0, Number(op.envio)) : null;
-  const descuento = Math.max(0, Number(op.descuento) || 0);
+  const envio  = envioConocido ? Math.max(0, Number(op.envio)) : null;
+  const buscar = typeof op.buscar === 'function' ? op.buscar : buscarProducto;
 
   const renglones = [];
   const sinPrecio = [];
 
-  for (const it of (Array.isArray(items) ? items : [])) {
+  (Array.isArray(items) ? items : []).forEach((it, i) => {
     const cantidad = Math.max(1, parseInt(it?.qty, 10) || 1);
     const nombre   = String(it?.name || '').trim();
-    if (!nombre) continue;
+    if (!nombre) return;
 
-    const prod = buscarProducto(nombre);
-    // Precio 0 es "se cotiza aparte" en el catálogo, no gratis: tampoco se
-    // puede tarificar solo.
-    if (!prod || !(prod.precio > 0)) { sinPrecio.push({ cantidad, nombre }); continue; }
+    const prod = buscar(nombre);
+    const sinCosto = !!prod && prod.precio === 0 && EXTRA_SIN_COSTO.test(prod.nombre);
+    // Fuera de los extras, precio 0 es "se cotiza aparte" en el catálogo, no
+    // gratis: tampoco se puede tarificar solo.
+    if (!prod || !(prod.precio > 0 || sinCosto)) { sinPrecio.push({ i, cantidad, nombre }); return; }
 
     renglones.push({
+      i,
       cantidad,
       nombre: prod.nombre,
       pedido: nombre,
       precio: prod.precio,
       importe: cantidad * prod.precio,
     });
-  }
+  });
 
   const subtotal = renglones.reduce((s, r) => s + r.importe, 0);
+  const descuento = op.descuentoPct !== undefined && op.descuentoPct !== null
+    ? descuentos.monto(subtotal, op.descuentoPct)
+    : Math.max(0, Number(op.descuento) || 0);
   // El descuento no puede dejar el pedido en negativo aunque venga mal.
   const productos = Math.max(0, subtotal - Math.min(descuento, subtotal));
   const totalCon = (costoEnvio) => productos + Math.max(0, Number(costoEnvio) || 0);

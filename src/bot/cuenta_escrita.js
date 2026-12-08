@@ -143,6 +143,26 @@ function ajustarPago(texto, total) {
     pagaCon, cambio: pagaCon - total, faltan: null };
 }
 
+/**
+ * Quita la ORDEN CONFIRMADA cuando con lo que paga no alcanza, y pregunta otra vez.
+ *
+ * Pasa cuando el cliente dijo de entrada con cuánto paga ("llevo 500"): la IA
+ * manda la cuenta y la confirmación juntas, y como el total ya no lo saca ella,
+ * no puede saber si alcanza. Sin esto el pedido se registraba y se cocinaba.
+ * Se corta del renglón de la confirmación hasta el siguiente ===SEPARAR=== (o
+ * el final): el bloque va siempre al final de su mensaje.
+ */
+function sinConfirmacion(texto, { pagaCon, total }) {
+  const t = String(texto || '');
+  const i = t.search(/[^\n]*ORDEN CONFIRMADA/i);
+  if (i < 0) return t;
+  const j = t.indexOf('===SEPARAR===', i);
+  const antes = t.slice(0, i).replace(/(?:\s*===SEPARAR===)?\s*$/, '');
+  const despues = j < 0 ? '' : t.slice(j);
+  const pregunta = `Con $${pagaCon} no alcanza: el total es $${total}, te faltan $${total - pagaCon}. ¿Con cuánto vas a pagar?`;
+  return `${antes}${antes ? '\n' : ''}${pregunta}${despues ? '\n' + despues : ''}`;
+}
+
 // Va al final de las instrucciones del sistema (index.js) y manda sobre las
 // secciones de datos/instrucciones.txt que todavía le piden sumar.
 const INSTRUCCION = `
@@ -181,4 +201,4 @@ const INSTRUCCION = `
 </cuenta_la_escribe_el_codigo>
 `;
 
-module.exports = { tieneMarca, escribir, totalDelTexto, ajustarPago, INSTRUCCION };
+module.exports = { tieneMarca, escribir, totalDelTexto, ajustarPago, sinConfirmacion, INSTRUCCION };

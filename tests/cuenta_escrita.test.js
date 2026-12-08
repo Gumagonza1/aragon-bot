@@ -150,6 +150,23 @@ test('ajustarPago: "paga exacto", otro método o sin ORDEN CONFIRMADA no se toca
   assert.strictEqual(ce.ajustarPago(exacto, null).texto, exacto);
 });
 
+test('sinConfirmacion: si no alcanza se quita la ORDEN CONFIRMADA y se pregunta con la resta del código', () => {
+  const t = 'Ta-da! La cuenta suma:\n1 × Combo — $540\n💰 TOTAL: $540\n✅ --- ORDEN CONFIRMADA --- ✅\n🌮 PEDIDO:\n- 1 Combo\n' +
+    '💰 TOTAL: $540\n💳 PAGO: Efectivo (paga con $500)\n------------------------------------\n¡Listo! Comenzaremos a prepararlo.';
+  const r = ce.sinConfirmacion(t, { pagaCon: 500, total: 540 });
+  assert.ok(!r.includes('ORDEN CONFIRMADA'));
+  assert.ok(!r.includes('¡Listo!'));
+  assert.ok(r.startsWith('Ta-da! La cuenta suma:\n1 × Combo — $540\n💰 TOTAL: $540\n'));
+  assert.ok(r.endsWith('Con $500 no alcanza: el total es $540, te faltan $40. ¿Con cuánto vas a pagar?'));
+});
+
+test('sinConfirmacion: respeta lo que va antes de un ===SEPARAR=== y lo que sigue', () => {
+  const t = '¡Anotado!\n===SEPARAR===\n✅ --- ORDEN CONFIRMADA --- ✅\n💳 PAGO: Efectivo (paga con $100)\n===SEPARAR===\nGracias 🌮';
+  assert.strictEqual(ce.sinConfirmacion(t, { pagaCon: 100, total: 130 }),
+    '¡Anotado!\nCon $100 no alcanza: el total es $130, te faltan $30. ¿Con cuánto vas a pagar?\n===SEPARAR===\nGracias 🌮');
+  assert.strictEqual(ce.sinConfirmacion('sin bloque', { pagaCon: 1, total: 2 }), 'sin bloque');
+});
+
 test('la instrucción para la IA menciona la marca y el campo cuenta', () => {
   assert.ok(ce.INSTRUCCION.includes('[CUENTA]'));
   assert.ok(ce.INSTRUCCION.includes('"cuenta"'));

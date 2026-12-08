@@ -2776,10 +2776,14 @@ client.on('message_create', async msg => {
                     if (!turnoAdicional) {
                         const pago = cuentaEscrita.ajustarPago(text, totalCuenta ?? cuentaEscrita.totalDelTexto(text));
                         text = pago.texto;
+                        // No alcanza: no se confirma. Pasa cuando dijo de entrada con
+                        // cuánto paga y la IA confirmó sin saber el total (lo pone el
+                        // código). Sin confirmación no se registra ni se cocina.
                         if (pago.faltan) {
-                            notificarAdmin(`💵 *No le alcanza* — ${nombreFull}\n` +
-                                `Se confirmó con "paga con $${pago.pagaCon}" y el total es $${pago.pagaCon + pago.faltan}: ` +
-                                `faltan $${pago.faltan}.`).catch(() => {});
+                            text = cuentaEscrita.sinConfirmacion(text, { pagaCon: pago.pagaCon, total: pago.pagaCon + pago.faltan });
+                            if (respuestaJSON) { respuestaJSON.orden_confirmada = false; respuestaJSON.orden = null; }
+                            console.log(`💵 ${memKey} paga con $${pago.pagaCon} y el total es $${pago.pagaCon + pago.faltan}: ` +
+                                `se quitó la confirmación y se le pregunta otra vez`);
                         }
                     }
 

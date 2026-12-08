@@ -1,0 +1,157 @@
+'use strict';
+// 🧪 La cuenta la escribe el código: [CUENTA] → renglones, subtotal, envío,
+// descuento y total; la ORDEN CONFIRMADA cobra lo mismo; el cambio lo saca el
+// código. Con un catálogo falso: no necesita datos/.
+//   node --test tests/cuenta_escrita.test.js
+
+const test   = require('node:test');
+const assert = require('node:assert');
+const ce     = require('../src/bot/cuenta_escrita');
+
+const CATALOGO = {
+  'taco de asada':           { nombre: 'Taco de asada', precio: 49 },
+  'quesadilla harina asada': { nombre: 'Quesadilla harina asada', precio: 85 },
+  'agua jamaica litro':      { nombre: 'Agua Jamaica litro', precio: 32 },
+  'agua':                    { nombre: 'Agua', precio: 0 },
+  'extra guacamole':         { nombre: 'Extra guacamole', precio: 0 },
+};
+const buscar = (n) => CATALOGO[String(n).toLowerCase().trim()] || null;
+
+const PEDIDO = [
+  { qty: 2, name: 'Taco de asada' },
+  { qty: 1, name: 'Quesadilla harina asada' },
+  { qty: 1, name: 'Agua Jamaica litro' },
+];
+const NAVIDAD = { aplica: true, codigo: 'NAVIDAD15', porcentaje: 15, motivo: null };
+
+test('tieneMarca reconoce [CUENTA] con espacios o minúsculas', () => {
+  assert.ok(ce.tieneMarca('Ta-da!\n[CUENTA]'));
+  assert.ok(ce.tieneMarca('[ cuenta ]'));
+  assert.ok(!ce.tieneMarca('Subtotal: $100'));
+  assert.ok(!ce.tieneMarca(null));
+});
+
+test('para recoger: un renglón por producto y el TOTAL, sin subtotal ni envío', () => {
+  const r = ce.escribir('Ta-da! La cuenta suma:\n[CUENTA]', { items: PEDIDO, modalidad: 'recoger', envio: 0, buscar });
+  assert.strictEqual(r.texto, [
+    'Ta-da! La cuenta suma:',
+    '2 × Taco de asada ($49 c/u) — $98',
+    '1 × Quesadilla harina asada — $85',
+    '1 × Agua Jamaica litro — $32',
+    '💰 TOTAL: $215',
+  ].join('\n'));
+  assert.strictEqual(r.total, 215);
+  assert.strictEqual(r.completa, true);
+});
+
+test('a domicilio: subtotal, envío y total, y la pregunta de pago queda abajo', () => {
+  const r = ce.escribir('[CUENTA]\n¿Con cuánto vas a pagar?', { items: PEDIDO, modalidad: 'domicilio', envio: 25, buscar });
+  assert.ok(r.texto.endsWith('Subtotal: $215\n🛵 Envío: $25\n💰 TOTAL: $240\n¿Con cuánto vas a pagar?'));
+  assert.strictEqual(r.total, 240);
+});
+
+test('con descuento: Subtotal → Envío → Descuento → Total, el descuento solo sobre alimentos', () => {
+  const r = ce.escribir('[CUENTA]', { items: PEDIDO, modalidad: 'domicilio', envio: 25, descuento: NAVIDAD, buscar });
+  // 15 % de 215 = 32.25 → 32. Total = 215 - 32 + 25.
+  assert.ok(r.texto.endsWith('Subtotal: $215\n🛵 Envío: $25\nDescuento NAVIDAD15 (-15% sobre alimentos): -$32\n💰 TOTAL: $208'));
+  assert.strictEqual(r.descuento, 32);
+});
+
+test('para recoger con descuento sí lleva subtotal', () => {
+  const r = ce.escribir('[CUENTA]', { items: PEDIDO, modalidad: 'recoger', envio: 0, descuento: NAVIDAD, buscar });
+  assert.ok(r.texto.endsWith('Subtotal: $215\nDescuento NAVIDAD15 (-15% sobre alimentos): -$32\n💰 TOTAL: $183'));
+});
+
+test('un código que no aplica no descuenta y se reporta', () => {
+  const r = ce.escribir('[CUENTA]', { items: PEDIDO, modalidad: 'recoger', envio: 0, buscar,
+    descuento: { aplica: false, codigo: 'GRACIAS10', motivo: 'vencido' } });
+  assert.strictEqual(r.total, 215);
+  assert.ok(!r.texto.includes('Descuento'));
+  assert.deepStrictEqual(r.descuentoRechazado, { codigo: 'GRACIAS10', motivo: 'vencido' });
+});
+
+test('un producto sin precio: renglones y "precio por confirmar", sin inventar total', () => {
+  const r = ce.escribir('Ta-da! La cuenta suma:\n[CUENTA]',
+    { items: [{ qty: 1, name: 'Agua' }, { qty: 2, name: 'Taco de asada' }], modalidad: 'recoger', envio: 0, buscar });
+  assert.strictEqual(r.completa, false);
+  assert.strictEqual(r.total, null);
+  assert.ok(r.texto.includes('1 × Agua — precio por confirmar\n2 × Taco de asada ($49 c/u) — $98'), 'respeta el orden del pedido');
+  assert.ok(!r.texto.includes('TOTAL'));
+  assert.deepStrictEqual(r.sinPrecio.map(s => s.nombre), ['Agua']);
+});
+
+test('los extras en $0 salen "sin costo"', () => {
+  const r = ce.escribir('[CUENTA]', { items: [{ qty: 1, name: 'Taco de asada' }, { qty: 1, name: 'Extra guacamole' }],
+    modalidad: 'recoger', envio: 0, buscar });
+  assert.ok(r.texto.includes('1 × Extra guacamole — sin costo'));
+  assert.strictEqual(r.total, 49);
+});
+
+test('envío: el del código manda; sin él, el de la IA; sin ninguno, "por confirmar" y sin total', () => {
+  const base = { items: PEDIDO, modalidad: 'domicilio', buscar };
+  assert.strictEqual(ce.escribir('[CUENTA]', { ...base, envio: 30, envioIA: 20 }).total, 245);
+  const deIA = ce.escribir('[CUENTA]', { ...base, envio: null, envioIA: 20 });
+  assert.deepStrictEqual([deIA.total, deIA.envioDeLaIA], [235, true]);
+  const nadie = ce.escribir('[CUENTA]', { ...base, envio: null, envioIA: null });
+  assert.strictEqual(nadie.total, null);
+  assert.ok(nadie.texto.includes('🛵 Envío: por confirmar'));
+  assert.ok(!nadie.texto.includes('TOTAL'));
+  // Envío gratis sabido (0) no es "no sé".
+  assert.strictEqual(ce.escribir('[CUENTA]', { ...base, envio: 0 }).total, 215);
+});
+
+test('pedido adicional a domicilio: envío $0 con su leyenda', () => {
+  const r = ce.escribir('[CUENTA]', { items: [{ qty: 1, name: 'Taco de asada' }], modalidad: 'domicilio', envio: 25, adicional: true, buscar });
+  assert.ok(r.texto.includes('🛵 Envío: $0 (va con tu pedido anterior)\n💰 TOTAL: $49'));
+});
+
+test('la marca pegada a una frase queda en su propio renglón y una segunda marca se quita', () => {
+  const r = ce.escribir('Ta-da! La cuenta suma: [CUENTA] ¿Algo más? [CUENTA]',
+    { items: [{ qty: 1, name: 'Taco de asada' }], modalidad: 'recoger', envio: 0, buscar });
+  assert.strictEqual(r.texto, 'Ta-da! La cuenta suma:\n1 × Taco de asada — $49\n💰 TOTAL: $49\n¿Algo más?');
+});
+
+test('la ORDEN CONFIRMADA del mismo mensaje cobra lo mismo que la cuenta, envío incluido', () => {
+  const texto = 'Ta-da! La cuenta suma:\n[CUENTA]\n✅ --- ORDEN CONFIRMADA --- ✅\n🌮 PEDIDO:\n- 2 Taco de asada (asada, con todo)\n' +
+    '🛵 ENVIO: 1.20 km (Costo: $15)\n💰 TOTAL: $199\n💳 PAGO: Efectivo';
+  const r = ce.escribir(texto, { items: PEDIDO, modalidad: 'domicilio', envio: 25, buscar });
+  assert.ok(r.texto.includes('(Costo: $25)'));
+  assert.strictEqual(ce.totalDelTexto(r.texto), 240);
+  assert.ok(!/TOTAL: \$199/.test(r.texto));
+});
+
+test('sin lista que cobrar: se quita la marca y se avisa', () => {
+  const r = ce.escribir('Te paso la cuenta:\n[CUENTA]', { items: [], modalidad: 'recoger', envio: 0, buscar });
+  assert.strictEqual(r.sinRenglones, true);
+  assert.strictEqual(r.texto, 'Te paso la cuenta:');
+});
+
+test('ajustarPago: el cambio lo pone el código, también si la IA ya escribió uno', () => {
+  const orden = (pago) => `✅ --- ORDEN CONFIRMADA --- ✅\n💰 TOTAL: $342\n💳 PAGO: Efectivo (${pago})`;
+  assert.ok(ce.ajustarPago(orden('paga con $500'), 342).texto.endsWith('(paga con $500, cambio $158)'));
+  assert.ok(ce.ajustarPago(orden('paga con $500, cambio $168'), 342).texto.endsWith('(paga con $500, cambio $158)'));
+  assert.ok(ce.ajustarPago(orden('paga con 1,000'), 342).texto.endsWith('(paga con $1000, cambio $658)'));
+  assert.ok(ce.ajustarPago(orden('paga con $342'), 342).texto.endsWith('(paga exacto)'));
+});
+
+test('ajustarPago: si no alcanza no toca nada y dice cuánto falta', () => {
+  const t = '✅ --- ORDEN CONFIRMADA --- ✅\n💰 TOTAL: $540\n💳 PAGO: Efectivo (paga con $500)';
+  const r = ce.ajustarPago(t, 540);
+  assert.deepStrictEqual([r.texto, r.faltan, r.pagaCon], [t, 40, 500]);
+});
+
+test('ajustarPago: "paga exacto", otro método o sin ORDEN CONFIRMADA no se tocan', () => {
+  const exacto = '✅ --- ORDEN CONFIRMADA --- ✅\n💳 PAGO: Efectivo (paga exacto)';
+  assert.strictEqual(ce.ajustarPago(exacto, 200).texto, exacto);
+  const transf = '✅ --- ORDEN CONFIRMADA --- ✅\n💳 PAGO: Transferencia';
+  assert.strictEqual(ce.ajustarPago(transf, 200).texto, transf);
+  const sinOrden = 'PAGO: Efectivo (paga con $500)';
+  assert.strictEqual(ce.ajustarPago(sinOrden, 200).texto, sinOrden);
+  assert.strictEqual(ce.ajustarPago(exacto, null).texto, exacto);
+});
+
+test('la instrucción para la IA menciona la marca y el campo cuenta', () => {
+  assert.ok(ce.INSTRUCCION.includes('[CUENTA]'));
+  assert.ok(ce.INSTRUCCION.includes('"cuenta"'));
+  assert.ok(ce.INSTRUCCION.includes('<cuenta_la_escribe_el_codigo>') && ce.INSTRUCCION.includes('</cuenta_la_escribe_el_codigo>'));
+});

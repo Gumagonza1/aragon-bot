@@ -495,7 +495,9 @@ function detectarDomicilio(texto) {
     // Buscar patrón: "ENVÍO: X km (Costo: $XX)" o "Domicilio: $XX"
     const patterns = [
         /costo:\s*\$?(\d+)/i,
-        /envío:\s*\$?(\d+)/i,
+        // Con o sin acento: "🛵 ENVIO: $20" salía sin renglón de envío (8-dic-2026).
+        // El candado del final no deja leer la distancia ("ENVIO: 1.20 km") como costo.
+        /env[íi]o:\s*\$?(\d+)(?![\d.,\-–]*\s*km)/i,
         /domicilio:\s*\$?(\d+)/i,
         /delivery:\s*\$?(\d+)/i
     ];

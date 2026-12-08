@@ -123,12 +123,20 @@ function calcular(items, op = {}) {
 const RE_SUBTOTAL = /(Subtotal:?\s*\$?)([\d,]+)/i;
 // El del bloque ORDEN CONFIRMADA: "🛵 ENVIO: 1.20 km (Costo: $20)". Se lee
 // PRIMERO porque es el más específico: los dos renglones empiezan igual.
-const RE_ENVIO_KM = /(🛵\s*ENVIO:[^\n(]*\(Costo:\s*\$?)([\d,]+)(\))/i;
+// Se lee IGUAL que el ticket (loyverse.detectarDomicilio): cualquier "Costo:
+// $N". Hasta el 8-dic-2026 se exigía "🛵 ENVIO: … (Costo:" y en 49 de 596
+// confirmaciones guardadas la IA escribió otra forma ("🛵 ENVIO: Costo: $15",
+// "ENVÍO", otro emoji, "Tarifa de siempre (Costo: $15)"): el ticket cobraba un
+// envío que la cuenta no veía y no podía corregir. El tercer grupo va vacío
+// para conservar la forma de antes ($1 monto $3).
+const RE_ENVIO_KM = /(Costo:\s*\$?)(\d[\d,]*)()/i;
 // El de la pre-cuenta: "🛵 Envío: $20". El candado del final es por el ticket
 // 4720 del 19-sep-2026: sin él esta misma expresión leía "🛵 ENVIO: 1.07 km" y
 // se traía el 1 de la DISTANCIA como si fuera el costo. El total salió $177 en
-// vez de $196 y el cliente iba a pagar $19 de menos.
-const RE_ENVIO    = /(🛵\s*Env[íi]o:?\s*\$?)(\d[\d,]*)(?![\d.,]*\s*km)/i;
+// vez de $196 y el cliente iba a pagar $19 de menos. El guion es por "🛵 ENVÍO:
+// 0-1 km": se leía el 0 del rango. Sin el 🛵 vale con los dos puntos, como lo
+// lee el ticket ("😟 Envío: $30").
+const RE_ENVIO    = /((?:🛵\s*Env[íi]o:?|Env[íi]o:)\s*\$?)(\d[\d,]*)(?![\d.,\-–]*\s*km)/i;
 const RE_TOTAL    = /(💰\s*TOTAL:?\s*\$?)([\d,]+)/i;
 // "Descuento GRACIAS10 (-10% sobre alimentos): -$54". El código NO conoce los
 // códigos —viven en datos/descuentos.txt y los aplica la IA— así que este

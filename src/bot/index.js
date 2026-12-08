@@ -42,6 +42,8 @@ const cobroCodi      = require('./cobro_codi');
 const modoPruebaMod  = require('./modo_prueba');
 const modoPrueba     = modoPruebaMod.crearModoPrueba();
 const cuenta         = require('./cuenta');
+const cuentaEscrita  = require('./cuenta_escrita');
+const descuentos     = require('./descuentos');
 const pedidoAdicional = require('./pedido_adicional');
 const { crearServicioAdicional } = require('./servicio_adicional');
 const estadoEntrega = require('./estado_entrega');
@@ -501,13 +503,38 @@ function buildSchemaAndConfig() {
                             required: ['qty', 'name']
                         }
                     },
-                    total:        { type: Type.INTEGER, description: 'Total en pesos MXN (entero, máximo 99999)' },
+                    total:        { type: Type.INTEGER, description: 'El TOTAL de la última cuenta del historial (lo escribió el sistema); 0 si la cuenta va en este mismo mensaje. No lo sumes.' },
                     metodo_pago:  { type: Type.STRING, enum: ['efectivo', 'transferencia', 'tarjeta', 'link de pago', 'codi'] },
                     modalidad:    { type: Type.STRING, enum: ['domicilio', 'recoger'] },
                     costo_envio:  { type: Type.INTEGER, nullable: true },
                     descuento:    { type: Type.STRING, nullable: true, description: 'código aplicado, ej: GRACIAS10' }
                 },
                 required: ['items', 'total', 'metodo_pago', 'modalidad']
+            },
+            // La IA no escribe los montos de la cuenta: pone [CUENTA] y aquí dice
+            // qué se cobra. Los montos los escribe cuenta_escrita.js.
+            cuenta: {
+                type: Type.OBJECT,
+                nullable: true,
+                description: 'SOLO cuando "texto" lleva [CUENTA]: lo que se cobra en esa cuenta. Los montos los escribe el sistema. null en los demás mensajes.',
+                properties: {
+                    items: {
+                        type: Type.ARRAY,
+                        items: {
+                            type: Type.OBJECT,
+                            properties: {
+                                qty:  { type: Type.INTEGER },
+                                name: { type: Type.STRING, description: 'Nombre exacto del producto del menú CSV, con tamaño en las bebidas' },
+                                mods: { type: Type.STRING, description: 'ej: "asada, con todo" o "naturales"' }
+                            },
+                            required: ['qty', 'name']
+                        }
+                    },
+                    modalidad:        { type: Type.STRING, enum: ['domicilio', 'recoger'] },
+                    codigo_descuento: { type: Type.STRING, nullable: true, description: 'el código de descuento que escribió el cliente, tal cual; null si no dio ninguno' },
+                    costo_envio:      { type: Type.INTEGER, nullable: true, description: 'costo de envío del DATO INTERNO; null si no te dio uno' }
+                },
+                required: ['items', 'modalidad']
             },
             estado_delta: {
                 type: Type.OBJECT,
@@ -558,8 +585,11 @@ function buildSchemaAndConfig() {
 
 // Instrucciones completas como system instruction (caché de Gemini)
 const SYSTEM_INSTRUCTION =
-    'Responde SIEMPRE en JSON con la estructura {texto, orden_confirmada, orden, estado_delta, pedir_humano, pedido_adicional}.\n\n' +
-    instrucciones;
+    'Responde SIEMPRE en JSON con la estructura {texto, orden_confirmada, orden, cuenta, estado_delta, pedir_humano, pedido_adicional}.\n\n' +
+    instrucciones +
+    // Al final, para que mande sobre las secciones de instrucciones.txt que
+    // todavía piden sumar (ver cuenta_escrita.js).
+    cuentaEscrita.INSTRUCCION;
 
 // Función helper que reemplaza a model.generateContent() — pasa modelo y config por llamada (SDK nuevo)
 async function llamarModelo(contenido, modelo = MODEL_PRINCIPAL) {
@@ -2422,9 +2452,11 @@ client.on('message_create', async msg => {
             // Inyección por mensaje: instrucciones relevantes al paso + menú con precios.
             // Instrucciones van en systemInstruction (caché). Aquí solo inyectamos menú con precios.
             const inyeccionPreCuenta =
+                // La suma ya no la hace la IA: con estos precios contesta cuánto
+                // cuesta algo, y la cuenta la escribe el código donde pone [CUENTA].
                 (esMomentoDeCuenta
-                    ? `\n--- RECORDATORIO PRE-CUENTA: Usa EXCLUSIVAMENTE estos precios para calcular el total ---\n`
-                    : `\n--- PRECIOS VIGENTES (úsalos exclusivamente para calcular totales) ---\n`) +
+                    ? `\n--- RECORDATORIO PRE-CUENTA: NO sumes ni escribas montos de la cuenta; escribe [CUENTA] y llena el campo "cuenta" (ver <cuenta_la_escribe_el_codigo>). Precios vigentes ---\n`
+                    : `\n--- PRECIOS VIGENTES (para decir cuánto cuesta un producto; la cuenta va con [CUENTA]) ---\n`) +
                 `Formato: Handle,Nombre,Categoria,Precio\n${menuParaIA(menuRaw)}\n--- FIN ---\n`;
 
             // CASO A: buscar tarifa heredada válida en el nombre (precedida por espacio).
@@ -2599,7 +2631,12 @@ client.on('message_create', async msg => {
             // El 18-sep-2026 la IA dijo $449 en un pedido que sumaba $544 y el
             // cliente pagó eso por transferencia. Los precios estaban bien; lo
             // que falló fue la suma, y una suma no se le pide a un modelo.
-            if (/Subtotal:|💰\s*TOTAL:/i.test(text)) {
+            // Desde el 8-dic-2026 la IA ni siquiera escribe los montos: pone
+            // [CUENTA] y el código la escribe (cuenta_escrita.js). La revisión
+            // de los números de la IA (el "else" de abajo) queda para cuando
+            // todavía los escriba.
+            const conMarca = cuentaEscrita.tieneMarca(text);
+            if (conMarca || /Subtotal:|💰\s*TOTAL:/i.test(text)) {
                 try {
                     const est = estadoPedido.get(memKey);
                     // Los renglones del turno mandan si vienen; si no, el pedido
@@ -2632,7 +2669,11 @@ client.on('message_create', async msg => {
                     // El renglón de envío, no cualquier 🛵: un emoji suelto en otra
                     // frase no debe hacer que a un pedido para recoger se le cobre
                     // la tarifa guardada en el nombre del contacto.
-                    const hayRenglonDeEnvio = /🛵\s*Env[íi]?o/i.test(text) || est.modalidad === 'domicilio';
+                    const cuentaIA = respuestaJSON?.cuenta || null;
+                    const modalidadCuenta = (turnoAdicional && decisionAdicional?.modalidad)
+                        || cuentaIA?.modalidad || respuestaJSON?.orden?.modalidad || est.modalidad || null;
+                    const hayRenglonDeEnvio = /🛵\s*Env[íi]?o/i.test(text) || est.modalidad === 'domicilio'
+                        || modalidadCuenta === 'domicilio';
                     const envioDelPedido = (() => {
                         if (turnoAdicional)     return 0;     // va con su pedido: sin envío hasta entregarlo
                         if (envioGratisNombre)  return 0;     // el dueño lo decidió
@@ -2642,46 +2683,124 @@ client.on('message_create', async msg => {
                         return null;                          // sin pin ni tarifa: manda el mensaje
                     })();
 
-                    const c = cuenta.calcular(items, { envio: envioDelPedido });
+                    // 🎁 El descuento lo decide el código (descuentos.js): la IA solo
+                    // dice qué código escribió el cliente.
+                    const codigoDescuento = cuentaIA?.codigo_descuento || respuestaJSON?.orden?.descuento || null;
+                    const descuento = codigoDescuento ? descuentos.evaluar(codigoDescuento) : null;
+                    if (descuento?.motivo === 'sin_fecha') {
+                        console.log(`🎁 ${descuento.codigo} no trae una vigencia con fecha legible: se aplica`);
+                    }
+                    let totalCuenta = null;
 
-                    // ¿Es la lista con la que se arma el ticket? Entonces el total
-                    // del código manda también hacia abajo (tickets 5042/5043).
-                    const listaDelTicket = !!respuestaJSON?.orden?.items?.length || turnoAdicional;
-                    const delRecibo = listaDelTicket && cuenta.esLaDelRecibo({
-                        texto: text, items, bloque: pedidoAdicional.itemsDelTexto(text),
-                    });
-                    const r = cuenta.corregirMontos(text, c, { delRecibo });
-                    if (r.bajoAlRecibo) {
-                        console.log(`🧾 La IA cobró $${r.subtotalIA} y el ticket suma $${c.subtotal} para ${memKey}: manda el del ticket`);
-                    }
-                    // La lista iba atrasada: la IA cobró más de lo que el código
-                    // alcanza a ver. No se toca el subtotal, pero conviene saberlo
-                    // porque significa que el estado_delta del turno llegó corto.
-                    if (r.listaAtrasada) {
-                        console.log(`📋 Lista atrasada para ${memKey}: el código ve $${c.subtotal} ` +
-                            `y la IA cobró $${r.subtotalIA} — manda el de la IA`);
-                    }
-                    if (r.envioDuplicado) {
-                        console.log(`🛵 Envío contado dos veces para ${memKey}: la IA dijo $${r.antes.total}, ` +
-                            `productos $${c.subtotal} + envío $${r.envioFinal} = $${r.total}`);
-                    }
-                    if (r.corregido) {
-                        console.log(`🧮 Cuenta corregida para ${memKey}: ` +
-                            `subtotal ${r.antes.subtotal}→${r.subtotalFinal}, ` +
-                            `envío ${r.antes.envio}→${r.envioFinal}${c.envioConocido ? '' : ' (no sabido)'}, ` +
-                            `total ${r.antes.total}→${r.total}`);
-                        // Se avisa SIEMPRE, aunque ya se haya corregido: un error de
-                        // suma es dinero, y hay que poder revisar el pedido.
-                        notificarAdmin(`🧮 *Cuenta corregida* — ${nombreFull}\n` +
-                            `La IA dijo $${r.antes.total} y la suma real es $${r.total}.\n` +
-                            (r.antes.envio !== r.envioFinal
-                                ? `Envío: $${r.antes.envio} → $${r.envioFinal}.\n` : '') +
-                            `Ya se corrigió antes de enviarlo.`).catch(() => {});
+                    if (conMarca) {
+                        // Al confirmar manda la lista del ticket; si no, la de la
+                        // cuenta; si la IA no mandó ninguna, lo acumulado.
+                        const lista = (respuestaJSON?.orden_confirmada && respuestaJSON?.orden?.items?.length)
+                            ? respuestaJSON.orden.items
+                            : (cuentaIA?.items?.length ? cuentaIA.items : items);
+                        const r = cuentaEscrita.escribir(text, {
+                            items: lista,
+                            modalidad: modalidadCuenta === 'recoger' ? 'recoger'
+                                : (modalidadCuenta === 'domicilio' || hayRenglonDeEnvio) ? 'domicilio' : 'recoger',
+                            envio: envioDelPedido,
+                            envioIA: cuentaIA?.costo_envio ?? null,
+                            descuento,
+                            adicional: !!turnoAdicional,
+                        });
                         text = r.texto;
-                    } else if (!c.completa && c.sinPrecio.length) {
-                        // No se inventa un total: se avisa y se deja lo que escribió
-                        // la IA, porque un número a medias sería peor.
-                        console.log(`⚠️ No pude tarificar: ${c.sinPrecio.map(x => x.nombre).join(', ')}`);
+                        totalCuenta = r.total;
+                        console.log(`🧮 Cuenta escrita por el código para ${memKey}: subtotal $${r.subtotal}, ` +
+                            `envío ${r.envio ?? '?'}${r.envioDeLaIA ? ' (de la IA)' : ''}, descuento $${r.descuento}, ` +
+                            `total ${r.total ?? 'sin total'}`);
+                        if (r.descuentoRechazado) {
+                            const porque = r.descuentoRechazado.motivo === 'vencido' ? 'ya venció' : 'no está en los descuentos activos';
+                            notificarAdmin(`🎁 *Código no aplicado* — ${nombreFull}\n` +
+                                `"${r.descuentoRechazado.codigo}" ${porque}. La cuenta salió sin descuento; ` +
+                                `revisa que la IA no le haya dicho que sí.`).catch(() => {});
+                        }
+                        // No se inventa un total: va sin él y el admin se entera.
+                        if (r.sinRenglones || r.sinPrecio.length) {
+                            notificarAdmin(`🧮 *Cuenta sin total* — ${nombreFull} (${chatId})\n` +
+                                (r.sinRenglones ? 'La IA pidió la cuenta sin decir qué productos.'
+                                    : `Sin precio en el catálogo: ${r.sinPrecio.map(x => x.nombre).join(', ')}.`) +
+                                `\nSe le mandó sin total; revisa el chat.`).catch(() => {});
+                        }
+                    } else {
+                        const c = cuenta.calcular(items, { envio: envioDelPedido,
+                            descuentoPct: descuento?.aplica ? descuento.porcentaje : undefined });
+
+                        // ¿Es la lista con la que se arma el ticket? Entonces el total
+                        // del código manda también hacia abajo (tickets 5042/5043).
+                        const listaDelTicket = !!respuestaJSON?.orden?.items?.length || turnoAdicional;
+                        const delRecibo = listaDelTicket && cuenta.esLaDelRecibo({
+                            texto: text, items, bloque: pedidoAdicional.itemsDelTexto(text),
+                        });
+                        const r = cuenta.corregirMontos(text, c, { delRecibo });
+                        if (c.completa) totalCuenta = r.total;
+                        if (r.bajoAlRecibo) {
+                            console.log(`🧾 La IA cobró $${r.subtotalIA} y el ticket suma $${c.subtotal} para ${memKey}: manda el del ticket`);
+                        }
+                        // La lista iba atrasada: la IA cobró más de lo que el código
+                        // alcanza a ver. No se toca el subtotal, pero conviene saberlo
+                        // porque significa que el estado_delta del turno llegó corto.
+                        if (r.listaAtrasada) {
+                            console.log(`📋 Lista atrasada para ${memKey}: el código ve $${c.subtotal} ` +
+                                `y la IA cobró $${r.subtotalIA} — manda el de la IA`);
+                        }
+                        if (r.envioDuplicado) {
+                            console.log(`🛵 Envío contado dos veces para ${memKey}: la IA dijo $${r.antes.total}, ` +
+                                `productos $${c.subtotal} + envío $${r.envioFinal} = $${r.total}`);
+                        }
+                        if (r.corregido) {
+                            console.log(`🧮 Cuenta corregida para ${memKey}: ` +
+                                `subtotal ${r.antes.subtotal}→${r.subtotalFinal}, ` +
+                                `envío ${r.antes.envio}→${r.envioFinal}${c.envioConocido ? '' : ' (no sabido)'}, ` +
+                                `total ${r.antes.total}→${r.total}`);
+                            // Se avisa SIEMPRE, aunque ya se haya corregido: un error de
+                            // suma es dinero, y hay que poder revisar el pedido.
+                            notificarAdmin(`🧮 *Cuenta corregida* — ${nombreFull}\n` +
+                                `La IA dijo $${r.antes.total} y la suma real es $${r.total}.\n` +
+                                (r.antes.envio !== r.envioFinal
+                                    ? `Envío: $${r.antes.envio} → $${r.envioFinal}.\n` : '') +
+                                `Ya se corrigió antes de enviarlo.`).catch(() => {});
+                            text = r.texto;
+                        } else if (!c.completa && c.sinPrecio.length) {
+                            // No se inventa un total: se avisa y se deja lo que escribió
+                            // la IA, porque un número a medias sería peor.
+                            console.log(`⚠️ No pude tarificar: ${c.sinPrecio.map(x => x.nombre).join(', ')}`);
+                        }
+                    }
+
+                    // La ORDEN CONFIRMADA con "💰 TOTAL:" sin número (la cuenta iba en el
+                    // mismo mensaje y la IA no lo conocía): se llena con el de la cuenta.
+                    {
+                        const vacio = cuentaEscrita.llenarTotalVacio(text, totalCuenta ?? cuentaEscrita.totalDelTexto(text));
+                        if (vacio.lleno) {
+                            console.log(`🧮 TOTAL de la confirmación llenado por el código para ${memKey}`);
+                            text = vacio.texto;
+                        }
+                    }
+
+                    // 💵 El cambio de "paga con $X" lo pone el código. En lo que se agrega
+                    // a un pedido que el repartidor cobra junto en efectivo, el monto
+                    // cubre todos los pedidos: lo pendiente de antes + lo nuevo.
+                    {
+                        const totalNuevo = totalCuenta ?? cuentaEscrita.totalDelTexto(text);
+                        const juntos = !!turnoAdicional && decisionAdicional?.metodoPendiente === 'efectivo'
+                            && decisionAdicional.porCobrar > 0;
+                        const totalPago = juntos && Number.isFinite(totalNuevo)
+                            ? decisionAdicional.porCobrar + totalNuevo : totalNuevo;
+                        const pago = cuentaEscrita.ajustarPago(text, totalPago, { juntos });
+                        text = pago.texto;
+                        // No alcanza: no se confirma. Pasa cuando dijo de entrada con
+                        // cuánto paga y la IA confirmó sin saber el total (lo pone el
+                        // código). Sin confirmación no se registra ni se cocina.
+                        if (pago.faltan) {
+                            text = cuentaEscrita.sinConfirmacion(text, { pagaCon: pago.pagaCon, total: pago.pagaCon + pago.faltan, juntos });
+                            if (respuestaJSON) { respuestaJSON.orden_confirmada = false; respuestaJSON.orden = null; }
+                            console.log(`💵 ${memKey} paga con $${pago.pagaCon} y el total es $${pago.pagaCon + pago.faltan}: ` +
+                                `se quitó la confirmación y se le pregunta otra vez`);
+                        }
                     }
 
                     // "💵 Total de tus pedidos": lo pendiente de antes + lo nuevo,
@@ -2696,6 +2815,24 @@ client.on('message_create', async msg => {
                 } catch (e) {
                     console.error('⚠️ Falló la revisión de la cuenta:', e.message);
                 }
+            }
+
+            // Red de seguridad: si la cuenta no se pudo escribir (la revisión tronó),
+            // al cliente no le llega "[CUENTA]" ni un "💰 TOTAL: $" vacío, y el admin
+            // se entera para mandarle la cuenta a mano.
+            if (cuentaEscrita.tieneMarca(text)) {
+                text = cuentaEscrita.llenarTotalVacio(cuentaEscrita.quitarMarca(text), null).texto;
+                console.error(`⚠️ La cuenta de ${memKey} no se escribió: se mandó sin ella`);
+                notificarAdmin(`🧮 *Cuenta sin escribir* — ${nombreFull} (${chatId})\n` +
+                    `Falló el código que escribe la cuenta y el mensaje salió sin ella. Mándale la cuenta a mano.`).catch(() => {});
+            }
+
+            // "Tu total es $231 pero mencionaste $200, faltan $31": la IA detecta bien
+            // que no alcanza; la resta la revisa el código con los montos de la frase.
+            const faltante = cuentaEscrita.corregirFaltante(text);
+            if (faltante.corregido) {
+                console.log(`💵 Faltante corregido para ${memKey}: $${faltante.antes} → $${faltante.despues}`);
+                text = faltante.texto;
             }
 
             // Los tiempos solo los pone el código (tiempo_estimado.js), nunca la IA.

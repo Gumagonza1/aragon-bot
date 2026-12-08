@@ -10,6 +10,7 @@
 
 const fs   = require('fs');
 const path = require('path');
+const descuentos = require('./descuentos');
 
 const INSTR_PATH   = path.join(__dirname, '../../datos', 'instrucciones.txt');
 const DESC_PATH    = path.join(__dirname, '../../datos', 'descuentos.txt');
@@ -29,11 +30,10 @@ function parsearSecciones() {
 
   // Cargar descuentos activos si el archivo existe
   try {
-    const descTxt = fs.readFileSync(DESC_PATH, 'utf8');
-    const matchActivos = descTxt.match(/<descuentos_activos>([\s\S]*?)<\/descuentos_activos>/i);
-    if (matchActivos && matchActivos[1].trim()) {
-      texto += '\n' + matchActivos[0];
-    }
+    // Sin los comentarios: el de arriba del archivo menciona <descuentos_activos>
+    // y el bloque empezaba ahí, llevándose la plantilla como si fuera un descuento.
+    const activos = descuentos.bloqueActivos(fs.readFileSync(DESC_PATH, 'utf8'));
+    if (activos) texto += '\n' + activos;
   } catch {}
 
   const secciones = {};

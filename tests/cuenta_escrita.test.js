@@ -157,7 +157,7 @@ test('sinConfirmacion: si no alcanza se quita la ORDEN CONFIRMADA y se pregunta 
   assert.ok(!r.includes('ORDEN CONFIRMADA'));
   assert.ok(!r.includes('¡Listo!'));
   assert.ok(r.startsWith('Ta-da! La cuenta suma:\n1 × Combo — $540\n💰 TOTAL: $540\n'));
-  assert.ok(r.endsWith('Con $500 no alcanza: el total es $540, te faltan $40. ¿Con cuánto vas a pagar?'));
+  assert.ok(r.endsWith('Con $500 no alcanza: el total es $540, te faltan $40. ¿Con cuánto vas a pagar, para llevarte cambio? 💵'));
 });
 
 test('red de seguridad: sin poder escribir la cuenta no llega "[CUENTA]" ni un TOTAL vacío', () => {
@@ -204,13 +204,13 @@ test('ajustarPago juntos: en lo que se agrega, el cambio sale del total de los p
 test('sinConfirmacion juntos: dice que es el total de los pedidos', () => {
   const t = '[cuenta]\n✅ --- ORDEN CONFIRMADA --- ✅\n💳 PAGO: Efectivo (paga con $200 por los pedidos)';
   assert.strictEqual(ce.sinConfirmacion(t, { pagaCon: 200, total: 245, juntos: true }),
-    '[cuenta]\nCon $200 no alcanza: el total de tus pedidos es $245, te faltan $45. ¿Con cuánto vas a pagar?');
+    '[cuenta]\nCon $200 no alcanza: el total de tus pedidos es $245, te faltan $45. ¿Con cuánto vas a pagar, para llevarte cambio? 💵');
 });
 
 test('sinConfirmacion: respeta lo que va antes de un ===SEPARAR=== y lo que sigue', () => {
   const t = '¡Anotado!\n===SEPARAR===\n✅ --- ORDEN CONFIRMADA --- ✅\n💳 PAGO: Efectivo (paga con $100)\n===SEPARAR===\nGracias 🌮';
   assert.strictEqual(ce.sinConfirmacion(t, { pagaCon: 100, total: 130 }),
-    '¡Anotado!\nCon $100 no alcanza: el total es $130, te faltan $30. ¿Con cuánto vas a pagar?\n===SEPARAR===\nGracias 🌮');
+    '¡Anotado!\nCon $100 no alcanza: el total es $130, te faltan $30. ¿Con cuánto vas a pagar, para llevarte cambio? 💵\n===SEPARAR===\nGracias 🌮');
   assert.strictEqual(ce.sinConfirmacion('sin bloque', { pagaCon: 1, total: 2 }), 'sin bloque');
 });
 
@@ -225,6 +225,10 @@ test('corregirFaltante: si la IA restó mal, el código pone la diferencia', () 
   const r = ce.corregirFaltante('Tu total es $540 pero mencionaste $500, faltan $60. ¿Con cuánto vas a pagar?');
   assert.strictEqual(r.texto, 'Tu total es $540 pero mencionaste $500, faltan $40. ¿Con cuánto vas a pagar?');
   assert.deepStrictEqual([r.corregido, r.antes, r.despues], [true, 60, 40]);
+  // Con la pregunta de pago nueva del prompt (7-dic-2026)
+  assert.strictEqual(
+    ce.corregirFaltante('Tu total es $540 pero mencionaste $500, faltan $30. ¿Con cuánto vas a pagar, para llevarte cambio? 💵').texto,
+    'Tu total es $540 pero mencionaste $500, faltan $40. ¿Con cuánto vas a pagar, para llevarte cambio? 💵');
   assert.strictEqual(ce.corregirFaltante('Tu total sería de $1,024 y me dices $1,000, faltarían $4').texto,
     'Tu total sería de $1,024 y me dices $1,000, faltarían $24');
 });

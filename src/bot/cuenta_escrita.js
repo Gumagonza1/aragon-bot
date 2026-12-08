@@ -188,7 +188,7 @@ function sinConfirmacion(texto, { pagaCon, total, juntos = false }) {
   const antes = t.slice(0, i).replace(/(?:\s*===SEPARAR===)?\s*$/, '');
   const despues = j < 0 ? '' : t.slice(j);
   const pregunta = `Con $${pagaCon} no alcanza: el total${juntos ? ' de tus pedidos' : ''} es $${total}, ` +
-    `te faltan $${total - pagaCon}. ¿Con cuánto vas a pagar?`;
+    `te faltan $${total - pagaCon}. ¿Con cuánto vas a pagar, para llevarte cambio? 💵`;
   return `${antes}${antes ? '\n' : ''}${pregunta}${despues ? '\n' + despues : ''}`;
 }
 
@@ -242,7 +242,7 @@ const INSTRUCCION = `
   Para recoger escribe "Ta-da! La cuenta suma:" y en el renglón siguiente [CUENTA].
   A domicilio escribe [CUENTA] y abajo la pregunta de pago que toque.
   {Ta-da! La cuenta suma:\\n[CUENTA]:positivo}
-  {¡Anotadas las bebidas! 🥤\\n===SEPARAR===\\n[CUENTA]\\n¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago):positivo}
+  {¡Anotada la bebida! 🥤\\n===SEPARAR===\\n[CUENTA]\\n¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵:positivo}
   {Subtotal: $178\\n🛵 Envío: $20\\n💰 TOTAL: $198 — escribiste los montos:negativo}
   {Ta-da! La cuenta suma: $180 — escribiste el total:negativo}
 

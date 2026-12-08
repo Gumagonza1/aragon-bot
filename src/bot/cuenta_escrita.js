@@ -125,6 +125,24 @@ function totalDelTexto(texto) {
   return todos.length ? Math.max(...todos) : null;
 }
 
+// "💰 TOTAL:" sin ningún número en el renglón ("$", "$[TOTAL]", "(lo pone el
+// sistema)"): así lo deja la IA en la ORDEN CONFIRMADA cuando la cuenta va en
+// el mismo mensaje y todavía no conoce el total.
+const RE_TOTAL_VACIO_G = /(💰[ \t]*TOTAL:?)[^\n\d]*$/gim;
+
+/**
+ * Llena el TOTAL sin monto de una ORDEN CONFIRMADA. Sin total sabido queda
+ * "por confirmar": un "$" suelto o un "[TOTAL]" no deben llegarle al cliente.
+ * Un renglón que ya trae número no se toca (de eso se encargan las cuentas).
+ */
+function llenarTotalVacio(texto, total) {
+  const t = String(texto || '');
+  if (!/ORDEN CONFIRMADA/i.test(t)) return { texto: t, lleno: false };
+  const monto = Number.isFinite(total) ? `$${total}` : 'por confirmar';
+  const fuera = t.replace(RE_TOTAL_VACIO_G, (_, a) => `${a} ${monto}`);
+  return { texto: fuera, lleno: fuera !== t };
+}
+
 /**
  * El cambio de "PAGO: Efectivo (paga con $X)" lo saca el código.
  * Con lo mismo que el total queda "paga exacto". Si paga con MENOS no se toca
@@ -224,4 +242,4 @@ const INSTRUCCION = `
 </cuenta_la_escribe_el_codigo>
 `;
 
-module.exports = { tieneMarca, escribir, totalDelTexto, ajustarPago, sinConfirmacion, corregirFaltante, INSTRUCCION };
+module.exports = { tieneMarca, escribir, totalDelTexto, llenarTotalVacio, ajustarPago, sinConfirmacion, corregirFaltante, INSTRUCCION };

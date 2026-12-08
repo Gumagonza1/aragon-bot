@@ -160,6 +160,24 @@ test('sinConfirmacion: si no alcanza se quita la ORDEN CONFIRMADA y se pregunta 
   assert.ok(r.endsWith('Con $500 no alcanza: el total es $540, te faltan $40. ¿Con cuánto vas a pagar?'));
 });
 
+test('llenarTotalVacio: el TOTAL sin número de la confirmación toma el de la cuenta', () => {
+  const orden = (t) => `Ta-da! La cuenta suma:\n2 × Taco de asada ($49 c/u) — $98\n💰 TOTAL: $98\n` +
+    `✅ --- ORDEN CONFIRMADA --- ✅\n🌮 PEDIDO:\n- 2 Taco de Asada\n💰 TOTAL: ${t}\n💳 PAGO: Efectivo`;
+  for (const vacio of ['$', '$[TOTAL]', '(lo pone el sistema)', '']) {
+    const r = ce.llenarTotalVacio(orden(vacio), 98);
+    assert.ok(r.lleno, JSON.stringify(vacio));
+    assert.deepStrictEqual(r.texto.match(/💰[^\n]*/g), ['💰 TOTAL: $98', '💰 TOTAL: $98']);
+  }
+});
+
+test('llenarTotalVacio: con número no toca nada; sin total sabido dice "por confirmar"; sin confirmación no hace nada', () => {
+  const con = '✅ --- ORDEN CONFIRMADA --- ✅\n💰 TOTAL: $130\n💳 PAGO: Efectivo';
+  assert.strictEqual(ce.llenarTotalVacio(con, 98).lleno, false);
+  const sin = '✅ --- ORDEN CONFIRMADA --- ✅\n💰 TOTAL: $\n💳 PAGO: Efectivo';
+  assert.strictEqual(ce.llenarTotalVacio(sin, null).texto, '✅ --- ORDEN CONFIRMADA --- ✅\n💰 TOTAL: por confirmar\n💳 PAGO: Efectivo');
+  assert.strictEqual(ce.llenarTotalVacio('💰 TOTAL: $', 98).lleno, false);
+});
+
 test('ajustarPago juntos: en lo que se agrega, el cambio sale del total de los pedidos', () => {
   // Ticket anterior $175 en efectivo + lo nuevo $70 = $245 (ejemplo de <pedido_adicional>)
   const orden = (pago) => `✅ --- ORDEN CONFIRMADA --- ✅\n➕ ADICIONAL DEL TICKET #4851\n💰 TOTAL: $70\n💳 PAGO: Efectivo (${pago})`;

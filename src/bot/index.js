@@ -2771,6 +2771,16 @@ client.on('message_create', async msg => {
                         }
                     }
 
+                    // La ORDEN CONFIRMADA con "💰 TOTAL:" sin número (la cuenta iba en el
+                    // mismo mensaje y la IA no lo conocía): se llena con el de la cuenta.
+                    {
+                        const vacio = cuentaEscrita.llenarTotalVacio(text, totalCuenta ?? cuentaEscrita.totalDelTexto(text));
+                        if (vacio.lleno) {
+                            console.log(`🧮 TOTAL de la confirmación llenado por el código para ${memKey}`);
+                            text = vacio.texto;
+                        }
+                    }
+
                     // 💵 El cambio de "paga con $X" lo pone el código. En lo que se agrega
                     // a un pedido que el repartidor cobra junto en efectivo, el monto
                     // cubre todos los pedidos: lo pendiente de antes + lo nuevo.

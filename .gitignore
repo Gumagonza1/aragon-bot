@@ -1,0 +1,68 @@
+# Dependencias
+node_modules/
+.wwebjs_cache/
+
+# Sesión WhatsApp
+SesionWhatsapp/
+
+# Datos sensibles. Con la barra al inicio solo cuenta la carpeta de la raíz:
+# sin ella también se ignoraba src/datos/, que es código.
+/datos/
+# Scripts de un solo uso con el token de Loyverse escrito en el código.
+src/datos/obtener_*.js
+.env
+.env.*
+!.env.example
+
+# Logs y temporales
+logs/
+temp/
+*.log
+
+# Bases de datos
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+
+# Backups
+*.bak
+*.old.js
+
+# Archivos de desarrollo
+.claude/
+nul
+pruebas/
+*.pdf
+
+# Scripts Windows
+setup_ssh*.ps1
+
+# Keys y certificados
+*.key
+*.pem
+*.cert
+*.p12
+
+# Tokens sueltos
+*_token.txt
+**/loyverse_token.txt
+
+# Carpetas sensibles
+keys/
+certs/
+credentials/
+
+# Estado PM2
+ecosystem.config.js
+
+# Backups de versiones anteriores
+model_anterior/
+
+# Backups de .env (con secretos) — nunca commitear
+.env.bak*
+
+# Python (MCP server)
+__pycache__/
+*.pyc

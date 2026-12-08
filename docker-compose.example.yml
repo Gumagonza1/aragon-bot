@@ -1,0 +1,59 @@
+# Ejemplo para levantar el bot en una máquina nueva, sin el resto del ecosistema.
+#
+#   cp .env.example .env                    # llena tus llaves
+#   mkdir -p datos logs                     # datos/ lleva el prompt, la carta y la
+#                                           # config de Loyverse (ver README, "Carpeta datos/")
+#   sudo chown -R 1001:1001 datos logs      # el contenedor corre como el usuario 1001
+#   docker compose -f docker-compose.example.yml up -d --build
+#
+# Luego abre http://localhost:3003/qr y escanea el código con el WhatsApp que va a
+# atender. La sesión queda en el volumen session-data: no hay que volver a escanear
+# en cada reinicio.
+#
+# A diferencia de docker-compose.yml (el de producción), este no necesita la red
+# ecosistema-net ni los demás servicios. Sin tacos-api el bot sigue tomando pedidos
+# y registrándolos en Loyverse; lo que depende de tacos-api (cobro CoDi con pey,
+# pantalla de cocina, app del repartidor, tiempo estimado, facturación) se salta, y
+# un pedido con CoDi se cobra al entregar.
+#
+# OJO: no hay modo de simulación. Cada orden confirmada crea un ticket real en la
+# cuenta de Loyverse del token, y el bot le contesta a cualquiera que escriba al
+# número vinculado. Para probar usa un número de WhatsApp y una cuenta de Loyverse
+# de prueba, nunca los del negocio.
+
+services:
+  bot:
+    build: .
+    container_name: aragon-bot
+    init: true                      # node es el PID 1: init recoge los procesos de Chromium
+    restart: unless-stopped
+    shm_size: '512m'                # Chromium truena con los 64 MB que Docker da por defecto
+    ports:
+      - "127.0.0.1:3003:3003"       # /health, /qr y la API interna de ubicaciones
+    env_file: .env
+    environment:
+      # Fijos dentro del contenedor: la imagen trae Chromium en esa ruta y la sesión
+      # vive en el volumen. Mandan sobre lo que diga el .env.
+      - CHROME_PATH=/usr/bin/chromium
+      - SESSION_DIR=/data/session
+      - WA_HEALTH_PORT=3003
+      - TZ=America/Hermosillo       # GMT-7 todo el año: el horario y los reportes dependen de esto
+      - NODE_ENV=production
+    volumes:
+      - session-data:/data/session
+      - ./datos:/app/datos
+      - ./logs:/app/logs
+
+volumes:
+  session-data:
+
+# Para usar tacos-api (CoDi con pey, cocina, entregas) que corre en otra pila de
+# Docker, conecta el bot a la misma red y apunta TACOS_API_URL al nombre del
+# servicio (por ejemplo http://tacos-api:3001). Descomenta:
+#
+#     networks:
+#       - ecosistema-net
+#
+# networks:
+#   ecosistema-net:
+#     external: true                # créala una vez: docker network create ecosistema-net

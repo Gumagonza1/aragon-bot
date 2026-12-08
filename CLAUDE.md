@@ -1,0 +1,223 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+WhatsApp ordering bot for a taco restaurant (Tacos Aragón). Customers place orders via WhatsApp; the bot uses Google Gemini AI to handle conversation and automatically registers confirmed orders in the Loyverse POS system. A separate quality-monitor process (Claude Sonnet) watches conversations in real time and alerts the admin.
+
+## Running the Bot (Docker)
+
+```bash
+# Start bot + monitor containers
+cd ~/bot-tacos && docker compose up -d
+docker network connect ecosistema-net bot-tacos
+docker network connect ecosistema-net bot-tacos-monitor
+
+# Monitor logs
+docker logs bot-tacos --tail 20
+docker logs bot-tacos-monitor --tail 20
+
+# Restart bot (no PM2 — runs node index.js directo via docker-init)
+docker restart bot-tacos
+
+# Rebuild after code changes
+cd ~/bot-tacos && docker compose up -d --build
+
+# Clean Chrome locks before restart if crash
+docker run --rm -v bot-tacos_session-data:/data alpine sh -c "rm -f /data/SingletonLock /data/SingletonCookie /data/SingletonSocket"
+```
+
+## Utility Scripts
+
+```bash
+# Map valid modifiers per product
+node utilidades/obtener_modificadores_por_producto.js
+
+# Health-check Loyverse API connection
+node utilidades/diagnosticar_loyverse.js
+
+# Generate monthly retention report manually
+node utilidades/reporte_mensual.js
+```
+
+## Architecture
+
+### Core files
+
+- **`index.js`** — WhatsApp client, message pipeline, AI calls, conversation memory
+- **`loyverse_integration.js`** — All Loyverse POS API logic (~1,100 lines)
+- **`monitor/agente_monitor.js`** — Independent quality-monitor process (Claude Sonnet via Anthropic SDK)
+
+### Message pipeline (index.js)
+
+```
+Incoming message
+  → skip if admin/status/group
+  → business-hours check (Tue–Sun 6 PM–12:30 AM, GMT-7; closed Mon; after midnight it is still the previous night's service — src/bot/horario.js)
+  → react 👀
+  → extract media / GPS / catalog data
+  → 15-second buffer (merges rapid follow-up messages per customer)
+  → Gemini AI call (model chain principal → fallbacks; one more try 5 s later if it throws — src/bot/reintento_ia.js; retry on empty response)
+  → if response contains "ORDEN CONFIRMADA":
+      notify all admins → register receipt in Loyverse
+  → send response (split on `===SEPARAR===` for multi-part messages)
+  → react ✅ (on AI failure the customer gets nothing — no ❌, no "tuve un problema"; if no reply went out, timeout or any other error, the chat is paused, logged in intervenciones_humanas.json and the admin is notified — src/bot/falla_ia.js, Antonio 7-dic-2026)
+```
+
+### Delivery status after confirming
+
+When a confirmed delivery order is in the session, `servicio_adicional.contexto()` already asks the delivery service how it's going every turn. `src/bot/estado_entrega.js` turns that answer into a `🛵 CÓMO VA SU PEDIDO #N: …` line of the DATO INTERNO (EN COCINA / YA VA EN LA MOTO, ANTES ENTREGA OTRO PEDIDO / EN CAMINO / EL REPARTIDOR YA LLEGÓ / YA SE ENTREGÓ), so "¿ya viene?" gets a real answer (Antonio 7-dic-2026). Without data (pickup, delivery service down, unknown state) nothing goes and the AI uses the fixed phrase. The texts must match `<regla_critica_tiempo_post_confirmacion>` in the instructions.
+
+### Conversation memory
+
+Stored in `datos/memoria_chat.json`, keyed by the last 10 digits of the customer's phone number. Max 35,000 characters per conversation (auto-truncated). Writes are throttled to once every 5 seconds; flushed synchronously on process exit.
+
+Individual customer profiles are stored in `datos/clientes/<phone>.txt`.
+
+### Order confirmation format
+
+The AI must produce the following marker for order auto-registration to trigger:
+```
+✅ --- ORDEN CONFIRMADA --- ✅
+```
+The full block is parsed by `loyverse_integration.js` to extract items, modifiers, delivery cost, payment method, and customer phone.
+
+### Loyverse integration (`loyverse_integration.js`)
+
+Key exported functions:
+- `crearOrdenEnLoyverse(orderText, customerPhone)` — registers a new receipt
+- `generarRecibo(resultado, totalPedido, numeroCliente)` — formats the WhatsApp-ready receipt (handles "paga exacto" vs "paga con $X")
+- `reembolsarRecibo(receiptNumber)` — refunds a receipt via `POST /receipts/{n}/refund` (searches last 90 days, validates it's not already refunded)
+
+Processing steps:
+1. Parse order text → match product names to IDs from `datos/menu.csv`
+2. Score and select modifiers from `datos/loyverse_item_modifiers.json` (see scoring below)
+3. Detect delivery cost → map to delivery-zone line item
+4. Find or create customer by phone via Loyverse API
+5. Detect payment method by regex on order text
+6. POST receipt to Loyverse → return receipt number and total
+
+**Modifier scoring algorithm** (higher score wins per group):
+- 1000 pts — exact match
+- 100 + length — text contains full modifier name
+- 50 + length — modifier name contains the search text
+- 10 + length — all words of a multi-word modifier appear in text
+
+### Monitor agent (`monitor/agente_monitor.js`)
+
+Separate Docker container (`bot-tacos-monitor`). Uses Claude Sonnet (`claude-sonnet-4-6`) via `@anthropic-ai/sdk` with tool use. Polls `datos/memoria_chat.json` and `logs/` for changes; posts alerts/proposals to admins via WhatsApp.
+
+Suggestions emitted by the Monitor must include few-shot examples (✅/❌) and, if the problem involves arithmetic (prices, totals, change, delivery cost), chain-of-thought steps (`PASO 1: ... PASO 2: ...`). No emojis in rule/instruction text.
+
+Inter-process communication via JSON files in `datos/`:
+- `agente_queue.json` — commands from admin to monitor
+- `agente_responses.json` — monitor responses to admin
+- `agente_estado.json` — last-analyzed state per conversation
+
+### Monitor RAG (`monitor/rag.js`)
+
+Semantic memory in **Qdrant** (collection `monitor_casos`, 1536 dim, cosine) using `gemini-embedding-001` embeddings. Every alert is indexed fire-and-forget on `encolarAlerta`; quick analysis queries top-5 similar historical cases and injects them as XML context. Fail-safe: if Qdrant or Gemini fail, the monitor logs and continues without RAG. Config via `QDRANT_URL` (defaults to `http://qdrant:6333`).
+
+**Admin commands (via WhatsApp):**
+| Command | Action |
+|---------|--------|
+| `!m ✅` | Apply last pending alert/proposal |
+| `!m ❌` | Reject last pending alert/proposal |
+| `!m reporte` | Deep analysis with tool use |
+| `!m estado` | Monitor status (no AI call) |
+| `!m propuestas` | List pending code proposals |
+| `!m [texto]` | Free instruction to the monitor |
+
+### Autonomous behaviors (`utilidades/autonomo.js`)
+
+Loaded by `index.js` on startup. Runs three levels of cron-driven behavior:
+
+- **Level 1 (scheduled):** Night sales summary at 00:35 the day after each service (Wed–Mon, covering Tue–Sun); weekly comparative report Mon 09:00
+- **Level 2 (reactive):** Alert if no sales in 90 min (checked every 30 min during hours); alert if few products sold at 23:45; escalation accumulator (3+ in 10 min triggers alert)
+- **Level 3 (monthly retention):** 1st of each month at 14:00 → Gemini analyzes inactive/lost customers, designs personalized promotions (≤20%), generates PDF, sends to admin. Admin replies "autorizo las promociones" → `enviarPromocionesAprobadas()` sends messages to customers.
+
+### Optional features
+
+- **Payment links** (`utilidades/payment_links.js`): Mercado Pago or Stripe. Controlled by `PASARELA_PAGO` env var (`'mercadopago'` | `'stripe'` | `'none'`).
+- **CoDi with pey** (`src/bot/cobro_codi.js`, Antonio 30-nov-2026, Hackatón México): `metodo_pago: 'codi'` → after the Loyverse receipt (payment type `codi` in `loyverse_config.json`) the bot asks tacos-api `POST /api/cobros/codi`, which sends the CoDi charge to the customer's bank app (or a pey link). The ticket does NOT go to the kitchen: tacos-api sends it when pey confirms the payment, tells the customer through `entregas_queue` (ids `codi-…`, also written to the chat memory) and sends the backup link at 6 min. The bot's message about the charge goes after the confirmation. If the charge can't be created, the ticket goes to the kitchen and is paid on delivery.
+- **Hackathon test mode** (`src/bot/modo_prueba.js`, Antonio 30-nov-2026): a chat that writes "Hackatón CoDi" gets a fixed welcome and is served at ANY hour for 3 h (it survives a restart: the welcome in the current session of its history keeps it on). The order follows the real flow, but it's for pickup and always paid with CoDi ($1, `origen: 'prueba'` in tacos-api). The Loyverse note starts with `PRUEBA HACKATON - NO COCINAR`, which the sales views exclude. It is never printed (`mandarAImprimir` refuses test receipts), and it doesn't go to the kitchen screen or the driver app. Any phone can get in (Antonio 30-nov-2026, `modoPrueba.entrada`): the keyword also works from an admin number (which otherwise only works as the command console; while in test mode its messages go through the customer flow and `!` commands still go to the console) and from a paused chat (it resumes it). Test mode also skips the global pause, and "Hackathon CoDi" with an h also counts.
+- **Billing/facturación** (`utilidades/facturacion_bot.js`): Disabled by default. Requires `tacos-aragon-api` running separately. See `ACTIVAR_FACTURACION.md` for activation steps.
+
+## Configuration Files
+
+| File | Purpose |
+|------|---------|
+| `datos/bot_config.json` | Chrome executable path, session directory, headless flag |
+| `datos/instrucciones.txt` | Full AI system prompt (~12 KB) — edit here to change bot behavior |
+| `datos/menu.csv` | Menu items with Loyverse `ITEM_ID` and `VARIANT_ID` |
+| `datos/loyverse_config.json` | Payment type UUIDs, delivery zones, modifier groups |
+| `datos/loyverse_item_modifiers.json` | Valid modifiers per product (generated by utility scripts) |
+| `datos/no_disponible.txt` | Items the bot must never suggest |
+| `.env` | Runtime env vars — `NUMEROS_ADMIN`, `NUMEROS_TEST`, `GEMINI_KEY`, `ANTHROPIC_KEY`, `GEMINI_MODEL`, `QDRANT_URL`, payment gateway, billing URL. Plantilla en `.env.example`. |
+
+## Sensitive Data (stored in `datos/`)
+
+- `llave ia.txt` — Gemini API key (overridden by `GEMINI_KEY` env var)
+- `loyverse_token.txt` — Loyverse OAuth token (overridden by `LOYVERSE_TOKEN` env var)
+- `loyverse_pos_device_id.txt` — POS device ID
+- `anthropic_key.txt` — Anthropic API key for MonitorBot (overridden by `ANTHROPIC_KEY` env var)
+- `github_pat.txt` — GitHub PAT (never commit)
+- `memoria_chat.json` — all customer chat histories
+
+Prefer env vars in `.env` over plain-text files in production.
+
+## Admin Controls
+
+`NUMEROS_ADMIN` (comma-separated in `ecosystem.config.js`) defines all admin numbers. The first number is `ADMIN_PRINCIPAL` and receives startup notifications. All admins receive sale and escalation alerts.
+
+Customer trigger `!humano` pauses the bot for that conversation and notifies all admins.
+
+## AI Models
+
+- **Ordering bot (principal):** Gemini from `GEMINI_MODEL` (`gemini-3.8-flash` in production) via `@google/genai` (new SDK, dynamic ESM import). maxOutputTokens 8192, `thinkingLevel: 'low'`, 60s timeout. No `temperature`/`topP`/`topK`/`thinkingBudget`: Google deprecated them (Oct 2026) and new models reject them — see `src/utilidades/config_gemini.js`. System prompt in `datos/instrucciones.txt`, loaded fresh on each startup and sent as `systemInstruction`.
+- **Ordering bot (fallbacks):** `src/bot/cadena_modelos.js`. The principal gets 30 s; on a 503 or timeout the bot tries the next model, and the conversation stays on whichever model answered. With `GEMINI_MODELOS_RESPALDO` (comma list, in order) every model gets 30 s and the order doesn't depend on the failure. Since 7-dic-2026 it is `gemini-3.1-flash-lite,gemini-4-hydrogen,gemini-4-carbon`: the cheap lite first, and the expensive ones only if both cheap models fail (Antonio). Without the list, the old chain of three is used: `GEMINI_MODEL_FALLBACK` on timeout (60 s) or `GEMINI_MODEL_FALLBACK_503` on 503, then the other one (30 s). If the whole chain fails, `reintento_ia.js` runs it once more after 5 s. Never use `gemini-3.5-flash-lite` in the chat: it got large totals wrong (0/6 on 7-dic-2026).
+- **Anti-injection / customer profiles:** Gemini `gemini-3.5-flash-lite` (`MODEL_AUXILIAR`) via legacy `@google/generative-ai`, `thinkingLevel: 'low'`, maxOutputTokens 4096.
+- **Monitor:** Claude `claude-sonnet-4-6` via `@anthropic-ai/sdk`. Uses tool use (agentic loop) for deep analysis.
+- **Monitor embeddings (RAG):** `gemini-embedding-001` (1536 dim) via `@google/genai`.
+
+Models are overridable via `GEMINI_MODEL`, `GEMINI_MODELOS_RESPALDO`, `GEMINI_MODEL_FALLBACK` and `GEMINI_MODEL_FALLBACK_503` env vars (`nivel3_promociones.js` still uses `GEMINI_MODEL_FALLBACK_503`).
+
+## GPS / Delivery Cost
+
+When a customer shares a GPS location, the bot charges delivery by **route km** from the restaurant (coordinates in `datos/coordenadas.txt`), not straight line (Antonio 27-nov-2026): `src/bot/distancia_envio.js` asks Google's Routes API (car, no traffic, `GMAPS_RUTAS_KEY`, 5 s limit, cached a day per pin) and, if Google fails or there's no key, uses the straight line × 1.4. The km go through `src/bot/envio.js` (zones 1–6, $20–$40 plus 5–6 km = $50; past 6 km we don't deliver) and map to the delivery item in `datos/loyverse_config.json` under `"domicilios"`. `tacos-aragon-api/services/distancia_envio.js` and `tarifa_envio.js` are verbatim copies so web and WhatsApp charge the same.
+
+Every pin (native location, Maps link or web) is also saved in the `ubicaciones` table of `datos/conversaciones.db` (`src/datos/ubicaciones_db.js`): one row per place per customer, linked by `mem_key` plus the real phone once resolved. A pin within 150 m of a known place updates it; anything farther is a new place. Citing one of their own location messages ("A esta ubicación") counts as sending that pin again (`cita.pinCitado`). When an order goes to the driver app without a pin in the current session, the bot sends the saved place unless the confirmation writes a different address (`src/bot/ubicacion_guardada.js`); with two or more places it sends the one with the most pins ("la de siempre" is where they order most; ties → most recent, Antonio 25-nov-2026). The driver's manual lookup (`GET /interno/ubicaciones`) still returns GPS only with exactly one place; with several it returns them in `opciones` (most frequent first, max 5) so the driver picks where to go (Antonio 26-nov-2026). The table backfills itself from history and profiles on the first start.
+
+A customer is matched by `mem_key` (usually a WhatsApp LID) **or** by `telefono`, always stored as 10 digits without +52 (that's how the driver types it). LIDs get their phone when they show up in traffic, at order confirmation, and in a one-time background pass after WhatsApp is ready (`resolverLidAPhone`, 2 s between lookups). The delivery service uses an internal API on the bot's port 3003 (`src/bot/api_ubicaciones.js`, `x-api-token` = `TACOS_API_TOKEN`): `GET /interno/ubicaciones/:telefono` returns the GPS only if the customer has one place (plus every place in `opciones` for the driver to pick from), and `POST /interno/ubicaciones {telefono, lat, lon}` saves the driver's pin as a place.
+
+---
+
+## Reglas de trabajo
+
+### Bot — comportamiento
+- NUNCA mencionar el nombre del cliente en ninguna respuesta
+- Facturación: SOLO si el cliente la solicitó (reactiva). Jamás preguntar proactivamente
+- Artículos en `datos/no_disponible.txt`: nunca sugerirlos aunque aparezcan en el historial del cliente
+- Formato de descuento en la cuenta: Subtotal → Envío → Descuento → Total (envío ANTES del descuento)
+
+### Git / repositorio
+- NO subir a git: `datos/menu_con_ids.csv`, `datos/loyverse_item_modifiers.json`, `datos/memoria_chat.json`, `datos/descuento_gracias10.json`, `datos/github_pat.txt`, `datos/anthropic_key.txt`, archivos de prueba/utilidades con tokens hardcodeados
+- Sanitizar `datos/instrucciones.txt` antes de cualquier push: CLABE real → `TU_CLABE_AQUI`, banco → `TU_BANCO`, titular → `Nombre del Titular`
+- Sanitizar `datos/loyverse_config.json` y `datos/menu.csv`: UUIDs reales → `XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`
+- No agregar sección "Notas de seguridad" ni alertas de seguridad al README público
+- No hardcodear datos reales en el README (teléfonos, tokens, coordenadas exactas del negocio)
+
+### Utilidades — archivos prohibidos en git
+- Eliminar cualquier archivo en `utilidades/` que tenga `API_TOKEN = '...'` o `API_KEY = '...'` hardcodeado antes de cualquier push
+- El token de Loyverse vive en `datos/loyverse_token.txt` — nunca en código
+
+### Chrome / Docker — secuencia de reinicio cuando Chrome falla
+1. `docker stop bot-tacos`
+2. Limpiar locks del volumen de sesión:
+   ```bash
+   docker run --rm -v bot-tacos_session-data:/data alpine \
+     sh -c "rm -f /data/SingletonLock /data/SingletonCookie /data/SingletonSocket /data/DevToolsActivePort"
+   ```
+3. `docker compose up -d` (o `docker start bot-tacos`)
+4. Reconectar a la red: `docker network connect ecosistema-net bot-tacos` (si no persiste)

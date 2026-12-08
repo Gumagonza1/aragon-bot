@@ -1,0 +1,316 @@
+================================================================
+REPORTE DE EJECUCIÓN — Migración Gemini 3 Flash + SDK nuevo
+Fecha: 2026-04-07
+Proyecto: bot-tacos
+================================================================
+
+
+================================================================
+RESUMEN: PASOS 1-9 COMPLETADOS EXITOSAMENTE
+================================================================
+
+Plan ejecutado: Plan A (responseSchema con Type.X — funcionó a la primera)
+Modelo activo: gemini-3-flash-preview
+SDK: @google/genai (nuevo) para modelo principal
+     @google/generative-ai (legacy) para modelFlash
+thinkingLevel: minimal
+
+
+================================================================
+PASO 1 — npm install @google/genai
+================================================================
+
+Estado: OK
+Comando: docker exec bot-tacos npm install @google/genai
+Resultado: added 117 packages, removed 55 packages, changed 49 packages
+Versión instalada: @google/genai@1.48.0
+Warnings: Solo deprecation warnings de dependencias preexistentes (rimraf, glob)
+
+
+================================================================
+PASO 2 — Crear test_sdk_nuevo.js
+================================================================
+
+Estado: OK
+Archivo creado: utilidades/test_sdk_nuevo.js
+5 tests definidos: init, prompt simple, razonamiento+parts, multimodal, usageMetadata
+
+
+================================================================
+PASO 3 — Correr test_sdk_nuevo.js
+================================================================
+
+Estado: 9/9 TESTS PASARON (Plan A)
+
+TEST 1: Init básico
+  ✅ GoogleGenAI inicializado
+
+TEST 2: Prompt simple con RESPONSE_SCHEMA
+  ✅ campo texto es string
+  ✅ campo orden_confirmada es boolean
+  ✅ campo pedir_humano es boolean
+
+TEST 3: Prompt con razonamiento + inspección de parts
+  Resultado de inspección de parts:
+    Part[0]: {
+      "hasText": true,
+      "textPreview": "{\"texto\":\"¡Claro! 3 tacos de asada son $105...",
+      "allKeys": ["text"]
+    }
+    Parts con thought=true: 0
+    Parts de texto útil: 1
+    (thinkingLevel=minimal: no hubo razonamiento visible — esto es válido)
+  ✅ inspección de parts completada
+  ✅ respuesta con razonamiento OK
+
+  HALLAZGO IMPORTANTE: Con thinkingLevel=minimal, los parts NO tienen
+  flag "thought" — solo tienen "text". El filtro p.thought sigue siendo
+  seguro (no filtra nada cuando no hay thoughts, que es correcto).
+  No se detectaron flags alternativos (thoughtSignature, reasoning, etc).
+
+TEST 4: Multimodal (texto + imagen)
+  ✅ respuesta multimodal recibida
+
+TEST 5: usageMetadata
+  Estructura real del SDK nuevo:
+    {
+      "promptTokenCount": 74,
+      "candidatesTokenCount": 76,
+      "totalTokenCount": 426,
+      "promptTokensDetails": [
+        { "modality": "TEXT", "tokenCount": 74 }
+      ],
+      "thoughtsTokenCount": 276
+    }
+  ✅ promptTokenCount presente y > 0
+  ✅ candidatesTokenCount presente y > 0
+
+  HALLAZGO: usageMetadata tiene un campo nuevo "promptTokensDetails"
+  con desglose por modalidad. El tokenTracker no lo usa pero está
+  disponible si se necesita en el futuro. Los campos que sí usa
+  (promptTokenCount, candidatesTokenCount, thoughtsTokenCount) están
+  presentes y con los mismos nombres.
+
+
+================================================================
+PASO 4 — Aplicar cambios a index.js (8 bloques)
+================================================================
+
+Estado: OK (con ajuste no previsto, ver abajo)
+
+Cambios aplicados:
+
+D1 — Import e inicialización
+  - Línea 6: require('@google/generative-ai') ahora solo importa
+    GoogleGenerativeAI (sin SchemaType) — marcado como legacy
+  - Agregada función initSDKNuevo() que hace import() dinámico de
+    @google/genai y asigna Type
+  - genAI renombrado a genAILegacy (solo para modelFlash)
+  - ai (SDK nuevo) se inicializa en el arranque async
+
+D2 — RESPONSE_SCHEMA: SchemaType.* → Type.*
+  - 15 ocurrencias reemplazadas con replace_all
+
+D3 — generationConfig + buildModel eliminado
+  - buildModel() eliminado completamente
+  - let model = buildModel() eliminado
+  - Agregado: thinkingConfig: { thinkingLevel: 'minimal' }
+  - Agregado: MODEL_PRINCIPAL = process.env.GEMINI_MODEL || 'gemini-3-flash-preview'
+  - SYSTEM_INSTRUCTION extraído como constante
+
+D4 — llamarModelo() agregado
+  - Función async que envuelve ai.models.generateContent()
+  - Maneja automáticamente contenido string vs array (multimodal)
+  - Convierte [promptStr, imagenPart] → [{text: promptStr}, imagenPart]
+
+D5 — geminiText() con fallback dual
+  - result?.candidates?.[0]?.content?.parts (SDK nuevo)
+    || result?.response?.candidates?.[0]?.content?.parts (legacy)
+
+D7 — 4 llamadas reemplazadas
+  - Línea 848: model.generateContent(promptResumen) → llamarModelo(promptResumen)
+  - Línea 1671: model.generateContent([prompt, imagenData]) → llamarModelo([...])
+  - Línea 1677: model.generateContent(prompt) → llamarModelo(prompt)
+  - Línea 1700: model.generateContent(...) → llamarModelo(...)
+
+D8 — modelFlash sin cambios funcionales
+  - genAI.getGenerativeModel → genAILegacy.getGenerativeModel
+
+Línea 224 — model = buildModel() vestigial eliminada
+  - Era código vestigial en sincronizarPreciosMenu()
+  - El systemInstruction era identidad estática, no incluía el menú
+  - El menú se inyecta per-message, no en systemInstruction
+
+AJUSTE NO PREVISTO — ESM + evaluación diferida del schema:
+
+  @google/genai es ESM-only. No se puede hacer require(), solo import().
+  import() es async, así que Type no está disponible al cargar el módulo.
+
+  Solución: RESPONSE_SCHEMA y generationConfig se envolvieron en una
+  función buildSchemaAndConfig() que se llama después del import() dinámico
+  al arranque. Esto NO cambia la estructura del schema ni del config,
+  solo difiere su construcción al momento del arranque.
+
+  Flujo de arranque:
+    1. initSDKNuevo() → import('@google/genai') → asigna Type
+    2. new GoogleGenAI() → asigna ai
+    3. buildSchemaAndConfig() → construye RESPONSE_SCHEMA y generationConfig
+    4. limpiarSesionChrome()
+    5. client.initialize()
+
+
+================================================================
+PASO 5 — Cambio en token_tracker.js
+================================================================
+
+Estado: OK
+Cambio: result?.response?.usageMetadata
+     → result?.usageMetadata || result?.response?.usageMetadata
+Fallback dual para soportar SDK nuevo y legacy simultáneamente.
+
+
+================================================================
+PASO 6 — Actualizar GEMINI_MODEL en config
+================================================================
+
+Estado: OK
+docker-compose.yml: GEMINI_MODEL=gemini-3-flash-preview
+ecosystem.config.js: GEMINI_MODEL: 'gemini-3-flash-preview'
+
+
+================================================================
+PASO 7 — Pre-deploy
+================================================================
+
+Estado: OK
+a) docker tag bot-tacos-bot:latest bot-tacos-bot:pre-gemini3 — creado
+b) Mensaje de inicio encolado: "🔄 Iniciando migración del bot principal:
+   gemini-2.5-pro → gemini-3-flash-preview" — ENVIADO al admin
+
+
+================================================================
+PASO 8 — Deploy
+================================================================
+
+Estado: OK (con un restart adicional)
+docker compose up -d --build bot — build exitoso
+
+Primer arranque: SDK cargó OK pero Chrome falló por locks del
+contenedor anterior. Esto NO es causado por la migración — es
+comportamiento normal al recrear un contenedor con sesión persistente.
+
+Limpieza de locks + docker restart → arranque limpio.
+
+Log de arranque exitoso:
+  ✅ Configuración de Loyverse cargada
+  ✅ Cargados 63 productos con IDs de Loyverse
+  🧠 Memoria cargada: 123 conversaciones activas
+  🧠 SDK @google/genai cargado. Modelo principal: gemini-3-flash-preview
+  ✅ SISTEMA ACTIVO (Memoria Extendida)
+  💰 Precios sincronizados desde Loyverse: 95 productos actualizados
+  🤖 Comportamiento autónomo activado (Nivel 1 + Nivel 2 + Nivel 3)
+
+
+================================================================
+PASO 9 — Verificación post-deploy
+================================================================
+
+a) docker ps:
+   bot-tacos          Up (healthy)   127.0.0.1:3003->3003/tcp
+   bot-tacos-monitor  Up (healthy)   3003/tcp
+
+b) docker logs: Sin errores. Log limpio.
+
+c) curl http://localhost:3003/health:
+   {"ok":true,"wa":"connected","ts":1775557202273}
+
+d) Mensajes de migración:
+   migracion-inicio-1775556766466 — ENVIADO
+   migracion-ok-1775557210436 — ENVIADO
+
+e) Modelo activo confirmado en log: gemini-3-flash-preview
+
+
+================================================================
+WARNINGS Y COSAS RARAS
+================================================================
+
+1. Node 18 vs Node >=20
+   @google/genai declara engines: { node: '>=20.0.0' } en su package.json.
+   El contenedor usa Node 18.20.8. npm muestra EBADENGINE warning.
+   SIN EMBARGO: los 9 tests pasaron y el bot arrancó sin problemas.
+   Riesgo: una versión futura de @google/genai podría usar features
+   de Node 20 y romper. Conviene planear upgrade de la imagen Docker
+   a node:20-bookworm-slim en una sesión futura.
+
+2. ESM vs CommonJS (ajuste no previsto)
+   @google/genai es ESM-only (type: "module" en su package.json).
+   No se puede usar require(). Se resolvió con import() dinámico.
+   Esto requirió diferir la construcción de RESPONSE_SCHEMA y
+   generationConfig a una función buildSchemaAndConfig() que se
+   llama al arranque. El cambio es transparente — misma estructura,
+   mismos valores, solo se construye unos milisegundos después.
+
+3. Chrome locks al recrear contenedor
+   Comportamiento normal, no causado por la migración.
+   Se resolvió con limpieza de locks + restart.
+   El bot ya tiene limpiarSesionChrome() al arranque que previene esto.
+
+
+================================================================
+ARCHIVOS MODIFICADOS (final)
+================================================================
+
+1. package.json — agregado @google/genai
+2. index.js — 8 bloques de cambio + buildSchemaAndConfig()
+3. utilidades/token_tracker.js — fallback dual usageMetadata
+4. docker-compose.yml — GEMINI_MODEL=gemini-3-flash-preview
+5. ecosystem.config.js — GEMINI_MODEL=gemini-3-flash-preview
+
+Nuevo:
+6. utilidades/test_sdk_nuevo.js — script de validación (puede borrarse)
+
+
+================================================================
+ARCHIVOS NO TOCADOS (confirmación)
+================================================================
+
+✗ datos/instrucciones.txt
+✗ loyverse_integration.js
+✗ estado_pedido.js
+✗ utilidades/nivel3_retencion.js
+✗ utilidades/test_conversaciones.js
+✗ tests/json_mode.test.js
+✗ monitor/agente_monitor.js
+✗ Pipeline de mensajes (buzón, buffer, anti-inyección, admin commands)
+
+
+================================================================
+ROLLBACK (si algo falla en las pruebas manuales)
+================================================================
+
+    docker stop bot-tacos
+    docker run -d --name bot-tacos [mismos flags] bot-tacos-bot:pre-gemini3
+
+O:
+    cd ~/bot-tacos
+    git checkout -- index.js package.json utilidades/token_tracker.js \
+                     docker-compose.yml ecosystem.config.js
+    docker compose up -d --build bot
+
+
+================================================================
+PRÓXIMOS PASOS (manuales)
+================================================================
+
+PASO 10: Prueba funcional desde celular
+  1. Enviar "Hola" → saludo correcto
+  2. Enviar "Quiero 3 tacos de asada con todo para recoger" → cuenta
+  3. Confirmar pedido → orden_confirmada + Loyverse
+  4. Enviar imagen → procesada sin error
+  5. GET /tokens → stats con modelo correcto
+
+PASO 11: Monitoreo primeras 2 horas
+  - Sin respuestas vacías repetidas
+  - Token tracker registra correctamente
+  - Calidad de respuestas comparable

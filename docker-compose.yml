@@ -1,0 +1,54 @@
+services:
+  bot:
+    init: true
+    build: .
+    container_name: bot-tacos
+    ports:
+      - "127.0.0.1:3003:3003"
+    volumes:
+      - session-data:/data/session
+      - ./datos:/app/datos
+      - ./logs:/app/logs
+    environment:
+      - NODE_ENV=production
+      - TZ=America/Hermosillo
+      - LOG_LEVEL=info
+      - NUMEROS_ADMIN=${NUMEROS_ADMIN}
+      - GEMINI_KEY=${GEMINI_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL}
+      - GEMINI_MODEL_FALLBACK=${GEMINI_MODEL_FALLBACK}
+      # Respaldo cuando el principal da 503. Sin esta línea el contenedor no lo
+      # recibe y el código cae a gemini-2.5-pro, que se pasa de los 30 s.
+      - GEMINI_MODEL_FALLBACK_503=${GEMINI_MODEL_FALLBACK_503}
+      # Respaldos en orden, separados por coma. Si está, manda sobre los dos de
+      # arriba en el chat (cadena_modelos.js). Vacío = la cadena vieja de tres.
+      - GEMINI_MODELOS_RESPALDO=${GEMINI_MODELOS_RESPALDO}
+      - NUMEROS_TEST=${NUMEROS_TEST}
+      - LOYVERSE_TOKEN=${LOYVERSE_TOKEN}
+      - BANCO_CLABE=${BANCO_CLABE}
+      - BANCO_NOMBRE=${BANCO_NOMBRE}
+      - BANCO_TITULAR=${BANCO_TITULAR}
+      - NEGOCIO_LAT=${NEGOCIO_LAT}
+      - NEGOCIO_LON=${NEGOCIO_LON}
+      - NEGOCIO_DIRECCION=${NEGOCIO_DIRECCION}
+      - CHROME_PATH=/usr/bin/chromium
+      - SESSION_DIR=/data/session
+      - WA_HEALTH_PORT=3003
+      - PASARELA_PAGO=mercadopago
+      - MP_ACCESS_TOKEN=${MP_ACCESS_TOKEN}
+      - TACOS_API_URL=http://tacos-api:3001
+      - TACOS_API_TOKEN=${TACOS_API_TOKEN}
+      # Routes API de Google: el envío se cobra por km de ruta (src/bot/distancia_envio.js).
+      # Sin ella se cobra la línea recta × 1.4.
+      - GMAPS_RUTAS_KEY=${GMAPS_RUTAS_KEY:-}
+    restart: unless-stopped
+    shm_size: '512m'
+    networks:
+      - ecosistema-net
+
+volumes:
+  session-data:
+
+networks:
+  ecosistema-net:
+    external: true

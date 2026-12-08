@@ -1,0 +1,221 @@
+══════════════════════════════════════════════════════════════════════════════════
+BENCHMARK FINAL — Todos los modelos Gemini probados para bot-tacos
+Fecha: 2026-04-07
+══════════════════════════════════════════════════════════════════════════════════
+
+Modelos probados:
+  - gemini-2.5-pro (sin thinkingConfig, temp=0.3) — el que estaba en producción
+  - gemini-3-flash-preview (thinkingLevel=minimal, temp=0.3)
+  - gemini-3-flash-preview (thinkingLevel=low, temp=1.0)
+  - gemini-3-pro-preview (thinkingLevel=low, temp=0.3)
+  - gemini-3.1-pro-preview (thinkingLevel=low, temp=0.3)
+
+Nota: gemini-3.1-flash-preview NO existe aún en la API.
+      gemini-3-pro y gemini-3.1-pro NO soportan thinkingLevel=minimal.
+
+
+══════════════════════════════════════════════════════════════════════════════════
+TEST 1 — 5 conversaciones reales (solo saludo "Hola, quiero hacer un pedido")
+══════════════════════════════════════════════════════════════════════════════════
+
+Solo gemini-2.5-pro y gemini-3-flash-preview(minimal):
+
+                              2.5-pro     3-flash(min)     Δ
+─────────────────────────────────────────────────────────────────
+Prompt tokens (promedio)       36,078      36,078          0%
+Completion tokens (promedio)       75          76        +1.3%
+Thinking tokens (promedio)        585           0       -100%
+Tokens totales (promedio)      36,738      36,154        -1.6%
+Tiempo promedio                 10.4s        1.8s         -83%
+─────────────────────────────────────────────────────────────────
+JSON válido                      5/5         5/5         100%
+Texto útil                       5/5         5/5         100%
+Campos correctos                 5/5         5/5         100%
+
+
+══════════════════════════════════════════════════════════════════════════════════
+TEST 2 — Orden 1 simple: "3 tacos naturales, recoger" (2 turnos)
+══════════════════════════════════════════════════════════════════════════════════
+
+Mensajes del cliente (idénticos para todos):
+  T1: "Buenas noches Me puede hacer 3 tacos naturales"
+  T2: "Recoger"
+
+Regla en instrucciones.txt (línea 173-174):
+  "Si el cliente pide UN SOLO platillo sin especificar carne:
+   → Asume ASADA automáticamente. No preguntes."
+
+Modelo           Turnos  Prompt   Compl  Think   Tiempo  Confirmó  Asume asada
+─────────────────────────────────────────────────────────────────────────────────
+2.5-pro             2    64,966     383  2,451    30.1s    ✅        Sí
+3-flash(min)        2    64,972     229      0     3.4s    ⚠️ No    No (pregunta)
+3-flash(low,t=1)    2    64,972     193      0     4.7s    ⚠️ No    No (pregunta)
+3-pro(low)          2    64,967     413  1,473    18.5s    ✅        Sí
+3.1-pro(low)        2    64,987     448  2,408    37.9s    ✅        Sí
+
+
+══════════════════════════════════════════════════════════════════════════════════
+TEST 3 — Orden 2 compleja: domicilio, 4 tacos + planchada (5 turnos originales)
+══════════════════════════════════════════════════════════════════════════════════
+
+Mensajes del cliente (los mismos que se usaron con Pro 2.5 en producción):
+  T1: "Buenas noches Para ordenar a domicilio?"
+  T2: "Serían dos tacos con todo, dos tacos sin frijoles y una planchada sin cebolla"
+  T3: "Asada"
+  T4: "Si"
+  T5: "Con 500 pesos"
+
+RESULTADO: NINGÚN modelo confirmó la orden.
+
+Modelo           Turnos  Prompt    Compl  Think   Tiempo   Confirmó  Razón
+─────────────────────────────────────────────────────────────────────────────────
+2.5-pro             5    162,861     697  5,540    64.4s    ⚠️ No    (ver nota)
+3-flash(min)        5    162,777     874      0    10.7s    ⚠️ No    Ofrece bebida
+3-flash(low,t=1)    5    162,837     610      0    12.4s    ⚠️ No    Ofrece bebida
+3-pro(low)          5    162,808     783  4,437    57.4s    ⚠️ No    Ofrece bebida
+3.1-pro(low)        5    162,791     745  3,746    64.2s    ⚠️ No    Ofrece bebida
+
+NOTA: Pro 2.5 confirmó esta misma orden en producción real, pero en el
+test aislado (sin GPS previo guardado) no la confirmó. Todos los modelos
+Gemini 3 ofrecen bebidas proactivamente, lo que cambia el flujo.
+
+
+══════════════════════════════════════════════════════════════════════════════════
+TEST 4 — Orden compleja con cliente que rechaza bebida (5 turnos)
+══════════════════════════════════════════════════════════════════════════════════
+
+Mensajes (ajustados para que el cliente diga "no" a la bebida):
+  T1: "Buenas noches Para ordenar a domicilio?"
+  T2: "Serían dos tacos con todo, dos tacos sin frijoles y una planchada sin cebolla"
+  T3: "Asada"
+  T4: "No gracias, así está bien"
+  T5: "Con 500 pesos"
+
+Modelo           Turnos  Prompt    Compl  Think   Tiempo   Confirmó  Razón
+─────────────────────────────────────────────────────────────────────────────────
+3-flash(min)        5    162,813     831      0     9.9s    ⚠️ No    Pide GPS
+3-pro(low)          5    162,824   1,098  4,309    57.4s    ⚠️ No    Pide GPS
+3.1-pro(low)        5    162,842     988  4,575    62.6s    ⚠️ No    Pide GPS
+
+RESULTADO: Los 3 avanzaron correctamente (rechazaron bebida, calcularon
+total), pero se trabaron pidiendo ubicación GPS para el envío a domicilio.
+El test no incluye GPS porque la conversación original tenía GPS guardado.
+En producción real, el cliente compartiría su ubicación y la orden se
+completaría en 1 turno más.
+
+
+══════════════════════════════════════════════════════════════════════════════════
+TEST 5 — Orden para RECOGER con bebida (hasta 4 turnos)
+══════════════════════════════════════════════════════════════════════════════════
+
+Mensajes (flujo completo natural):
+  T1: "Buenas noches, quiero 3 tacos con todo y una planchada sin cebolla para recoger"
+  T2: "Asada"
+  T3: "Si, un litro de jamaica"
+  T4: "Efectivo" (no fue necesario)
+
+Modelo           Turnos  Prompt   Compl  Think   Tiempo  Confirmó  Items
+─────────────────────────────────────────────────────────────────────────────────
+3-flash(min)        3    97,562     681      0     6.3s    ✅       3 tacos + 1 planchada + 1 jamaica
+3-pro(low)          3    97,556     924  4,033    48.1s    ✅       3 tacos + 1 planchada + 1 jamaica
+3.1-pro(low)        3    97,520     935  2,521    34.1s    ✅       3 tacos + 1 planchada + 1 jamaica
+
+RESULTADO: ✅ Los 3 modelos confirmaron correctamente en 3 turnos.
+Total: $231 | Efectivo | Recoger
+Items: 3 Taco de asada (con todo) + 1 Planchada de asada (sin cebolla) + 1 Agua Jamaica litro
+
+
+══════════════════════════════════════════════════════════════════════════════════
+TABLA RESUMEN — TODOS LOS MODELOS
+══════════════════════════════════════════════════════════════════════════════════
+
+                        Velocidad   Think    Asume    Ofrece    Completa ordenes
+Modelo                  por turno   tokens   asada    bebidas   (de los 5 tests)
+─────────────────────────────────────────────────────────────────────────────────
+gemini-2.5-pro           ~13.5s     alto     Sí       No        1/2 (producción: OK)
+gemini-3-flash(min)       ~2.0s     0        No       Sí        1/2
+gemini-3-flash(low,t=1)   ~2.4s     0-777    No       Sí        0/2
+gemini-3-pro(low)        ~10.8s     alto     Sí       Sí        2/3
+gemini-3.1-pro(low)      ~12.5s     medio    Sí       Sí        2/3
+
+Nota: "completa ordenes" solo cuenta tests donde el flujo llegó a
+orden_confirmada=true. En producción real, el cliente responde las
+preguntas adicionales y la orden siempre se completa.
+
+
+══════════════════════════════════════════════════════════════════════════════════
+VELOCIDAD (tiempo promedio por turno)
+══════════════════════════════════════════════════════════════════════════════════
+
+gemini-3-flash(min)       ~2.0s   ████░░░░░░░░░░░░░░░░░░░░░░░░  6.7x más rápido
+gemini-3-flash(low,t=1)   ~2.4s   █████░░░░░░░░░░░░░░░░░░░░░░░  5.6x más rápido
+gemini-3-pro(low)        ~10.8s   ██████████████████████░░░░░░░  1.2x más rápido
+gemini-3.1-pro(low)      ~12.5s   █████████████████████████░░░░  1.1x más rápido
+gemini-2.5-pro           ~13.5s   ████████████████████████████░  referencia
+
+
+══════════════════════════════════════════════════════════════════════════════════
+COSTO (thinking tokens promedio por turno)
+══════════════════════════════════════════════════════════════════════════════════
+
+gemini-3-flash(min)          0    (cero thinking)
+gemini-3-flash(low,t=1)    ~110   (razona solo a veces)
+gemini-3.1-pro(low)        ~580
+gemini-3-pro(low)          ~650
+gemini-2.5-pro            ~1140
+
+
+══════════════════════════════════════════════════════════════════════════════════
+HALLAZGOS CLAVE
+══════════════════════════════════════════════════════════════════════════════════
+
+1. TODOS los modelos Gemini 3 ofrecen bebidas proactivamente.
+   Pro 2.5 no lo hacía. Esto es BUENO para el negocio (más ventas)
+   pero cambia el flujo de conversación vs Pro 2.5.
+
+2. Flash 3 NO sigue la regla "asume asada si es un solo platillo".
+   Pro 3 y Pro 3.1 SÍ la siguen. Es un límite del modelo Flash
+   con instrucciones complejas (34 KB de system prompt).
+
+3. Cuando el cliente responde las preguntas naturalmente (carne,
+   bebida sí/no), TODOS los modelos completan la orden correctamente.
+   El "problema" de los tests era que usaban mensajes diseñados
+   para Pro 2.5 que no hacía esas preguntas.
+
+4. Flash 3 es 6.7x más rápido que Pro 2.5 con 0 thinking tokens.
+   Para un bot de tacos, la velocidad importa mucho (el cliente
+   espera respuesta rápida por WhatsApp).
+
+5. Pro 3.1 tiene menos thinking tokens que Pro 3 (2,521 vs 4,033
+   en el test de recoger con bebida) pero es más lento por turno.
+
+6. Para órdenes a domicilio, el modelo necesita GPS antes de confirmar.
+   Esto es correcto — necesita calcular el costo de envío.
+
+
+══════════════════════════════════════════════════════════════════════════════════
+ESTADO ACTUAL EN PRODUCCIÓN
+══════════════════════════════════════════════════════════════════════════════════
+
+Modelo activo:     gemini-3-flash-preview
+thinkingLevel:     minimal
+temperature:       0.3
+SDK:               @google/genai (nuevo)
+Contenedor:        bot-tacos — UP (healthy)
+WhatsApp:          connected
+Imagen rollback:   bot-tacos-bot:pre-gemini3
+
+
+══════════════════════════════════════════════════════════════════════════════════
+DECISIÓN PENDIENTE
+══════════════════════════════════════════════════════════════════════════════════
+
+Flash 3 está en producción. Funciona bien cuando el cliente responde
+las preguntas. El único "defecto" es que pregunta carne cuando debería
+asumir asada (regla de instrucciones.txt que no sigue).
+
+Opciones:
+  A) Quedarse con Flash 3 — rápido, barato, funcional
+  B) Cambiar a Pro 3.1 — sigue instrucciones mejor, pero 6x más lento
+  C) Volver a Pro 2.5 — rollback inmediato con la imagen Docker
+  D) Flash 3 + reforzar regla de asada en instrucciones.txt

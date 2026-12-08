@@ -1,0 +1,19 @@
+node_modules
+.wwebjs_cache
+logs
+SesionWhatsapp
+temp
+.claude
+nul
+*.bak
+*.old.js
+index - Copy.txt
+Modelo anterior
+pruebas
+tests
+*.pdf
+*.md
+setup_ssh*.ps1
+.env
+.git
+.gitignore

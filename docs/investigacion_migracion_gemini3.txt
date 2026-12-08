@@ -1,0 +1,490 @@
+================================================================
+INVESTIGACIÓN: Migración Gemini 2.5 Pro → Gemini 3 Flash
+SDK: @google/generative-ai (legacy) → @google/genai (nuevo)
+Fecha: 2026-04-07
+Proyecto: bot-tacos (WhatsApp bot - Tacos Aragón)
+================================================================
+
+================================================================
+FASE 1 — RESULTADOS DE INVESTIGACIÓN
+================================================================
+
+────────────────────────────────────────────────────────────────
+1. package.json — Dependencias Google AI
+────────────────────────────────────────────────────────────────
+
+Paquete                    Versión     Status
+─────────────────────────  ──────────  ──────────────────────────
+@google/generative-ai      ^0.24.1    Instalado (legacy)
+@google/genai              —          NO instalado
+@google-cloud/speech       ^7.2.1     Google Cloud Speech (no afectado)
+@google-cloud/vertexai     ^1.10.0    Vertex AI (no afectado)
+
+────────────────────────────────────────────────────────────────
+2. Uso del SDK en index.js — Todos los puntos de contacto
+────────────────────────────────────────────────────────────────
+
+Línea  Código                                                          Descripción
+─────  ──────────────────────────────────────────────────────────────  ──────────────────────────────────────
+6      const { GoogleGenerativeAI, SchemaType } = require(...)         Import del SDK legacy
+322    const genAI = new GoogleGenerativeAI(API_KEY)                    Inicialización del cliente
+326-31 function geminiText(result, modelo)                              Extrae texto, filtra p.thought, llama tokenTracker.registrar()
+336-01 const RESPONSE_SCHEMA = { type: SchemaType.OBJECT, ... }        Schema completo con ~15 usos de SchemaType.*
+404-11 const generationConfig = { temperature: 0.3, ... }              Config de generación
+416-26 function buildModel() { genAI.getGenerativeModel({...}) }       Modelo principal
+431-34 const modelFlash = genAI.getGenerativeModel({...})              Modelo auxiliar (anti-inyección, perfiles)
+238    modelFlash.generateContent(...)                                  Anti-inyección
+824    model.generateContent(promptResumen)                             Resumen de emergencia
+871    modelFlash.generateContent(promptPerfil)                         Perfil de cliente
+1647   model.generateContent([prompt, imagenData])                      Llamada principal con imagen
+1653   model.generateContent(prompt)                                    Llamada principal sin imagen
+1676   Reintento de la llamada principal                                Retry si respuesta vacía
+
+geminiText() (líneas 326-331) — Función crítica:
+
+    function geminiText(result, modelo) {
+        if (modelo) tokenTracker.registrar(modelo, result);
+        const parts = result?.response?.candidates?.[0]?.content?.parts;
+        if (!parts) return '';
+        return parts.filter(p => !p.thought).map(p => p.text || '').join('').trim();
+    }
+
+tokenTracker.registrar() (token_tracker.js:40-56) — Accede a:
+
+    const meta = result?.response?.usageMetadata;
+    // usa: meta.promptTokenCount, meta.candidatesTokenCount, meta.thoughtsTokenCount
+
+────────────────────────────────────────────────────────────────
+3. Otros archivos que importan el SDK
+────────────────────────────────────────────────────────────────
+
+Archivo                              Uso
+────────────────────────────────────  ─────────────────────────────────────────────
+utilidades/nivel3_retencion.js:23    require('@google/generative-ai') — crea su propio GoogleGenerativeAI
+                                     con gemini-2.5-pro para diseñar promociones de retención
+utilidades/test_conversaciones.js:16 require('@google/generative-ai') — script de prueba
+tests/json_mode.test.js:280,349      require('@google/generative-ai') — tests de JSON mode
+utilidades/generar_doc_pdf.js:156    Solo referencia como string (lista de dependencias en PDF)
+
+────────────────────────────────────────────────────────────────
+4. instrucciones.txt
+────────────────────────────────────────────────────────────────
+
+- Tamaño: 34.4 KB
+- Formato: XML bien estructurado (<sistema>, <reglas_fundamentales>, etc.)
+- Marcadores activos: Sí, ===SEPARAR=== (líneas 599-603, 714) y ORDEN CONFIRMADA
+  (líneas 453-720, ~20 referencias) siguen activos.
+  PERO son parte del structured output — ORDEN CONFIRMADA va dentro del campo
+  "texto" del JSON, y ===SEPARAR=== divide los mensajes de WhatsApp dentro
+  de ese mismo campo. No hay dependencia en parsing de texto plano fuera del JSON.
+
+Primeras 30 líneas del archivo:
+
+    <sistema>
+      <identidad>
+        Eres el asistente virtual de "Tacos Aragón".
+        Tu nombre de rol es "Bot Aragón". Nunca te presentes con otro nombre.
+      </identidad>
+      <horario>
+        - CERRADO los LUNES.
+        - MARTES a DOMINGO: abre 6:00 PM, cierra 11:30 PM (horario GMT-7).
+        - Si alguien pregunta el horario, responde exactamente eso.
+      </horario>
+      <tono>
+        Amigable, casual y directo.
+        PROHIBIDO tutear con expresiones como "carnal", "bro", "wey", etc.
+        Trátalo con respeto en todo momento.
+        LAS RESPUESTAS DEBEN SER CORTAS PERO COMPLETAS.
+        PROHIBIDO dejar una frase a medias.
+      </tono>
+    </sistema>
+
+────────────────────────────────────────────────────────────────
+5. Modelo en producción
+────────────────────────────────────────────────────────────────
+
+- docker-compose.yml línea 18:  GEMINI_MODEL=gemini-2.5-flash
+- ecosystem.config.js línea 43: GEMINI_MODEL: 'gemini-2.5-flash'
+- PERO el código NO lee process.env.GEMINI_MODEL
+  El modelo está HARDCODEADO en index.js:422 como 'gemini-2.5-pro'
+
+CONCLUSIÓN: El bot está corriendo con gemini-2.5-pro en producción.
+La env var GEMINI_MODEL existe pero es ignorada por el código.
+
+────────────────────────────────────────────────────────────────
+6. Model ID de Gemini 3 Flash
+────────────────────────────────────────────────────────────────
+
+Verificado en la documentación oficial:
+https://ai.google.dev/gemini-api/docs/models/gemini-3-flash-preview
+
+- Model ID: gemini-3-flash-preview
+- Soporta: Structured output (JSON mode con responseSchema) ✓
+- Soporta: Thinking ✓
+- thinkingConfig: { thinkingLevel: 'minimal' | 'low' | 'medium' | 'high' }
+  Default es 'high'
+- Nota: Es preview, no GA todavía
+
+================================================================
+FASE 2 — PLAN DE MIGRACIÓN
+================================================================
+
+────────────────────────────────────────────────────────────────
+A. Resumen ejecutivo
+────────────────────────────────────────────────────────────────
+
+Migrar el SDK de @google/generative-ai (legacy) a @google/genai (nuevo)
+y cambiar el modelo principal de gemini-2.5-pro a gemini-3-flash-preview.
+La API del SDK nuevo cambia la superficie completa: inicialización,
+llamadas a generateContent, acceso al response, y el enum SchemaType → Type.
+Se mantiene todo lo demás intacto (schema, instrucciones, flujo de mensajes,
+modelFlash en 2.5-flash). Rollback requiere git revert, no solo cambio de env var.
+
+────────────────────────────────────────────────────────────────
+B. Archivos que se van a tocar
+────────────────────────────────────────────────────────────────
+
+Archivo                       Cambio                                  Razón
+────────────────────────────  ──────────────────────────────────────  ──────────────────────────────────────
+package.json                  Agregar @google/genai, mantener legacy  SDK nuevo; legacy para rollback y modelFlash
+index.js                      ~8 bloques de cambio                    Migrar import, init, buildModel, generateContent, geminiText, schema types
+utilidades/token_tracker.js   Ajustar acceso a usageMetadata          SDK nuevo: response.usageMetadata directo (sin .response wrapper)
+
+────────────────────────────────────────────────────────────────
+C. Archivos que NO se van a tocar
+────────────────────────────────────────────────────────────────
+
+✗ datos/instrucciones.txt — no se toca
+✗ loyverse_integration.js — no se toca
+✗ estado_pedido.js — no se toca
+✗ RESPONSE_SCHEMA estructura/campos — no se toca (solo se cambia SchemaType.X → Type.X)
+✗ Pipeline de mensajes (buzón, buffer 15s, anti-inyección, admin commands) — no se toca
+✗ modelFlash — sigue en gemini-2.5-flash con SDK legacy
+✗ utilidades/nivel3_retencion.js — sigue con SDK legacy
+✗ utilidades/test_conversaciones.js — sigue con SDK legacy
+✗ tests/json_mode.test.js — sigue con SDK legacy
+✗ History/memoria — sigue como string plano en SQLite
+✗ Function calling — no se implementa
+✗ Thought signatures — no se implementan
+
+NOTA: Si modelFlash sigue con el SDK legacy, necesitamos AMBOS SDKs instalados
+simultáneamente. index.js importaría:
+
+    const { GoogleGenAI, Type } = require('@google/genai');           // modelo principal
+    const { GoogleGenerativeAI } = require('@google/generative-ai');  // modelFlash (legacy)
+
+Esto es viable pero feo. Decisión necesaria (ver sección I).
+
+────────────────────────────────────────────────────────────────
+D. Diff conceptual
+────────────────────────────────────────────────────────────────
+
+--- D1. Import y inicialización (index.js, líneas 1-8 y 322) ---
+
+ANTES:
+    const { GoogleGenerativeAI, SchemaType } = require('@google/generative-ai');
+    // ... (línea 322)
+    const genAI = new GoogleGenerativeAI(API_KEY);
+
+DESPUÉS:
+    const { GoogleGenAI, Type } = require('@google/genai');
+    const { GoogleGenerativeAI } = require('@google/generative-ai'); // legacy para modelFlash
+    // ...
+    const ai = new GoogleGenAI({ apiKey: API_KEY });
+    const genAILegacy = new GoogleGenerativeAI(API_KEY); // solo para modelFlash
+
+
+--- D2. RESPONSE_SCHEMA (líneas 336-401) ---
+
+ANTES:  SchemaType.OBJECT, SchemaType.STRING, SchemaType.BOOLEAN, SchemaType.ARRAY, SchemaType.INTEGER
+DESPUÉS: Type.OBJECT, Type.STRING, Type.BOOLEAN, Type.ARRAY, Type.INTEGER
+
+Cambio mecánico: buscar/reemplazar SchemaType. → Type. (~15 ocurrencias)
+
+
+--- D3. generationConfig + buildModel (líneas 404-426) ---
+
+ANTES:
+    const generationConfig = {
+        temperature: 0.3, topP: 0.9, topK: 40,
+        maxOutputTokens: 4096,
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+    };
+
+    function buildModel() {
+        const systemInstruction = '...';
+        return genAI.getGenerativeModel({
+            model: 'gemini-2.5-pro',
+            generationConfig,
+            systemInstruction,
+        });
+    }
+    let model = buildModel();
+
+DESPUÉS:
+    const MODEL_PRINCIPAL = process.env.GEMINI_MODEL || 'gemini-3-flash-preview';
+
+    const generationConfig = {
+        temperature: 0.3, topP: 0.9, topK: 40,
+        maxOutputTokens: 4096,
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA,
+        thinkingConfig: { thinkingLevel: 'minimal' },
+    };
+
+    const SYSTEM_INSTRUCTION =
+        '<identidad>Eres el asistente virtual de Tacos Aragón (Bot Aragón). ' +
+        'Responde SIEMPRE en JSON con la estructura {texto, orden_confirmada, orden, estado_delta, pedir_humano}. ' +
+        'Las instrucciones completas, reglas y menú se proveen en cada mensaje del usuario.</identidad>';
+
+    // buildModel() ya no existe — en el SDK nuevo el modelo se pasa por llamada
+
+NOTA: En el SDK nuevo no hay getGenerativeModel(). El modelo y config se pasan
+en cada llamada a ai.models.generateContent(). buildModel() desaparece y la
+variable model ya no existe como objeto.
+
+
+--- D4. Función helper para generateContent (reemplaza a model) ---
+
+DESPUÉS (nuevo):
+    async function llamarModelo(contents) {
+        return ai.models.generateContent({
+            model: MODEL_PRINCIPAL,
+            contents,
+            config: {
+                ...generationConfig,
+                systemInstruction: SYSTEM_INSTRUCTION,
+            },
+        });
+    }
+
+
+--- D5. geminiText() (líneas 326-331) ---
+
+ANTES:
+    function geminiText(result, modelo) {
+        if (modelo) tokenTracker.registrar(modelo, result);
+        const parts = result?.response?.candidates?.[0]?.content?.parts;
+        if (!parts) return '';
+        return parts.filter(p => !p.thought).map(p => p.text || '').join('').trim();
+    }
+
+DESPUÉS:
+    function geminiText(result, modelo) {
+        if (modelo) tokenTracker.registrar(modelo, result);
+        // SDK nuevo: response directo es el objeto (no result.response)
+        const parts = result?.candidates?.[0]?.content?.parts;
+        if (!parts) return '';
+        return parts.filter(p => !p.thought).map(p => p.text || '').join('').trim();
+    }
+
+Cambio clave: result?.response?.candidates → result?.candidates
+(el SDK nuevo devuelve el response directamente, sin wrapper)
+
+
+--- D6. tokenTracker.registrar() (token_tracker.js:40-56) ---
+
+ANTES:
+    const meta = result?.response?.usageMetadata;
+
+DESPUÉS:
+    const meta = result?.usageMetadata || result?.response?.usageMetadata;
+
+Fallback dual para soportar tanto SDK nuevo como legacy/modelFlash
+
+
+--- D7. Llamadas a generateContent del modelo principal (líneas 824, 1647, 1653, 1676) ---
+
+ANTES:
+    const resultado = await model.generateContent(promptResumen);
+    // o con imagen:
+    model.generateContent([prompt, imagenData])
+
+DESPUÉS:
+    const resultado = await llamarModelo(promptResumen);
+    // o con imagen:
+    llamarModelo([prompt, imagenData])
+
+
+--- D8. modelFlash — SIN CAMBIOS ---
+
+    // Sigue usando el SDK legacy
+    const modelFlash = genAILegacy.getGenerativeModel({
+        model: "gemini-2.5-flash",
+        generationConfig: { temperature: 0.3, maxOutputTokens: 1024 },
+    });
+
+Las llamadas a modelFlash.generateContent(...) (líneas 238, 871) no cambian.
+
+
+--- D9. docker-compose.yml y ecosystem.config.js ---
+
+ANTES:  GEMINI_MODEL=gemini-2.5-flash (ignorado)
+DESPUÉS: GEMINI_MODEL=gemini-3-flash-preview (ahora sí leído por el código)
+
+────────────────────────────────────────────────────────────────
+E. Riesgos identificados
+────────────────────────────────────────────────────────────────
+
+#  Riesgo                                           Probabilidad  Impacto  Mitigación
+─  ────────────────────────────────────────────────  ────────────  ───────  ──────────────────────────────────
+1  gemini-3-flash-preview no soporta responseSchema  Media         Alto     Probar con script aislado antes
+   igual — posible que necesite responseJsonSchema                          de tocar producción
+   con JSON Schema puro
+
+2  Formato de respuesta del SDK nuevo difiere —       Media         Alto     geminiText() y tokenTracker
+   result.candidates vs result.response.candidates                          tienen fallbacks defensivos
+
+3  gemini-3-flash-preview es preview — puede tener    Media         Alto     Rollback a gemini-2.5-pro
+   rate limits, downtime, o cambios sin aviso                               vía git revert
+
+4  Dos SDKs en paralelo — peso extra en              Baja          Bajo     Temporal: migrar modelFlash
+   node_modules, posible confusión de imports                               al SDK nuevo en fase 2
+
+5  Quality regression — Flash 3 podría ser peor       Media         Alto     Probar 20+ conversaciones
+   que Pro 2.5 para toma de pedidos con structured                          de test antes de abrir
+   output                                                                   al público
+
+6  Multimodal (imágenes) — la forma de pasar          Media         Medio    Verificar con test manual
+   [prompt, imagenData] al SDK nuevo puede diferir                          de foto de menú
+
+7  Rollback no es instantáneo — porque cambiamos      Alto          Medio    Branch de git, docker image
+   SDK, no basta cambiar env var                      (es cierto)           taggeada pre-migración
+
+────────────────────────────────────────────────────────────────
+F. Pasos de verificación post-cambio
+────────────────────────────────────────────────────────────────
+
+--- F1. Pre-producción (antes de reiniciar el contenedor) ---
+
+    # 1. Correr script de prueba aislado que:
+    #    - Inicialice @google/genai
+    #    - Llame generateContent con el RESPONSE_SCHEMA completo
+    #    - Verifique que el JSON devuelto parse correctamente
+    #    - Verifique que usageMetadata tiene promptTokenCount
+    node utilidades/test_sdk_nuevo.js
+
+    # 2. Verificar que el schema funciona con el modelo nuevo
+    # (el script debe probar 3+ prompts distintos)
+
+--- F2. Despliegue ---
+
+    # 3. Taggear imagen Docker actual como backup
+    docker tag bot-tacos bot-tacos:pre-gemini3
+
+    # 4. Rebuild y restart
+    cd ~/bot-tacos
+    docker compose up -d --build bot
+
+    # 5. Verificar que el contenedor arrancó
+    docker ps | grep bot-tacos
+    docker logs bot-tacos --tail 30
+
+    # 6. Health check
+    curl -s http://localhost:3003/health
+
+--- F3. Prueba funcional (con WhatsApp real) ---
+
+    1. Enviar "Hola" → debe responder con saludo (JSON parseado correctamente)
+    2. Enviar "Quiero 3 tacos de asada con todo para recoger" → debe responder con cuenta
+    3. Confirmar pedido → debe emitir orden_confirmada: true y registrar en Loyverse
+    4. Enviar imagen → debe procesarla sin error
+    5. Verificar /tokens endpoint → debe mostrar stats con modelo correcto
+    6. Revisar logs: docker logs bot-tacos --tail 100 → sin errores de parsing
+
+--- F4. Monitoreo primeras 2 horas ---
+
+    - Revisar que no haya respuestas vacías repetidas
+    - Verificar que el token tracker registra correctamente
+    - Comparar calidad de respuestas vs las de gemini-2.5-pro
+
+────────────────────────────────────────────────────────────────
+G. Procedimiento de rollback
+────────────────────────────────────────────────────────────────
+
+Tiempo estimado: ~2 minutos
+
+    # OPCIÓN 1: Revertir a la imagen Docker anterior (más rápido)
+    docker stop bot-tacos
+    docker run -d --name bot-tacos [mismos flags] bot-tacos:pre-gemini3
+
+    # OPCIÓN 2: Git revert (si la imagen fue borrada)
+    cd ~/bot-tacos
+    git revert HEAD        # revierte el commit de migración
+    docker compose up -d --build bot
+
+⚠️  IMPORTANTE: El rollback vía GEMINI_MODEL=gemini-2.5-pro en env var
+NO es suficiente porque:
+- El SDK nuevo (@google/genai) tiene una API diferente al legacy
+- geminiText() ya fue modificado para el formato del SDK nuevo
+- Si mandas gemini-2.5-pro al SDK nuevo podría funcionar (el SDK nuevo
+  sí soporta modelos viejos), pero los paths de result.candidates vs
+  result.response.candidates podrían diferir
+
+Estrategia recomendada: Taggear la imagen Docker (bot-tacos:pre-gemini3)
+ANTES de desplegar. Si algo falla, rollback con la imagen vieja en <1 minuto.
+
+────────────────────────────────────────────────────────────────
+H. Estimación de tiempo
+────────────────────────────────────────────────────────────────
+
+Paso                                          Minutos
+────────────────────────────────────────────  ───────
+Crear script de prueba del SDK nuevo           15
+Modificar index.js (8 bloques)                 20
+Modificar token_tracker.js                      5
+Modificar package.json + npm install            5
+Actualizar docker-compose.yml y ecosystem       5
+Correr script de prueba aislado                10
+Taggear imagen Docker actual                    2
+Build + deploy                                  5
+Prueba funcional con WhatsApp                  15
+                                              ──────
+TOTAL                                          ~80 minutos
+
+────────────────────────────────────────────────────────────────
+I. Ambigüedades y decisiones pendientes
+────────────────────────────────────────────────────────────────
+
+1. ¿Migrar modelFlash al SDK nuevo también, o dejarlo en legacy?
+   - Si lo migramos: un solo SDK, código más limpio, pero más cambios y más riesgo.
+   - Si lo dejamos: dos SDKs en paralelo (funciona, pero es feo). Migración en fase 2.
+   - Recomendación: Dejarlo en legacy por ahora. Migrar en fase 2.
+
+2. ¿responseSchema con Type.X o responseJsonSchema con JSON Schema puro?
+   - La guía de migración muestra responseSchema en el SDK nuevo.
+   - La doc de structured output muestra responseJsonSchema con Zod.
+   - Ambos deberían funcionar. Probar responseSchema primero (menos cambios).
+     Si falla, convertir a JSON Schema puro es mecánico
+     (cambiar Type.STRING → "string", etc.).
+
+3. ¿gemini-3-flash-preview o esperar a GA?
+   - Hoy es preview. Puede cambiar el model ID cuando salga GA
+     (probablemente gemini-3-flash).
+   - Si migras ahora, tendrás que cambiar el string otra vez cuando salga GA.
+   - Pro: Puedes empezar a ver costos/calidad reales ya.
+   - Contra: Preview puede tener más rate limits o comportamientos edge.
+
+4. ¿Crear script de prueba test_sdk_nuevo.js como primer paso,
+   antes de tocar index.js? Así podemos validar el SDK nuevo + modelo +
+   schema sin riesgo.
+
+5. ¿El campo thinkingLevel: 'minimal' es el correcto?
+   Las opciones son minimal, low, medium, high (default).
+   Para un bot de pedidos de tacos, minimal parece correcto
+   (no necesita razonamiento profundo), pero low podría dar mejor
+   calidad en edge cases (descuentos, correcciones de pedido).
+
+6. nivel3_retencion.js usa gemini-2.5-pro hardcodeado (línea 112).
+   No lo vamos a tocar en esta migración, queda pendiente para fase 2.
+
+────────────────────────────────────────────────────────────────
+Fuentes consultadas
+────────────────────────────────────────────────────────────────
+
+- https://ai.google.dev/gemini-api/docs/models/gemini-3-flash-preview
+- https://ai.google.dev/gemini-api/docs/gemini-3
+- https://ai.google.dev/gemini-api/docs/migrate
+- https://ai.google.dev/gemini-api/docs/structured-output
+- https://github.com/googleapis/js-genai

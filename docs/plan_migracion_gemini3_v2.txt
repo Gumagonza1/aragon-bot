@@ -1,0 +1,470 @@
+================================================================
+PLAN v2 — Migración Gemini 2.5 Pro → Gemini 3 Flash + SDK nuevo
+Fecha: 2026-04-07
+Proyecto: bot-tacos (WhatsApp bot - Tacos Aragón)
+================================================================
+
+
+================================================================
+CORRECCIONES APLICADAS (feedback de revisión externa)
+================================================================
+
+────────────────────────────────────────────────────────────────
+Corrección 1: geminiText() con fallback dual
+────────────────────────────────────────────────────────────────
+
+geminiText() es llamada tanto por el modelo principal (SDK nuevo,
+result.candidates) como por modelFlash (SDK legacy, result.response.candidates).
+
+D5 CORREGIDO:
+
+    function geminiText(result, modelo) {
+        if (modelo) tokenTracker.registrar(modelo, result);
+        // Fallback dual: SDK nuevo (result.candidates) + legacy (result.response.candidates)
+        const parts = result?.candidates?.[0]?.content?.parts
+                   || result?.response?.candidates?.[0]?.content?.parts;
+        if (!parts) return '';
+        return parts.filter(p => !p.thought).map(p => p.text || '').join('').trim();
+    }
+
+Consistente con lo propuesto en D6 para tokenTracker.
+
+────────────────────────────────────────────────────────────────
+Corrección 2: model = buildModel() en sincronizarPreciosMenu()
+────────────────────────────────────────────────────────────────
+
+HALLAZGO: Es código vestigial. Investigación completa:
+
+- sincronizarPreciosMenu() (línea 170-228) sincroniza precios del CSV
+  en memoria (menuRaw)
+- En línea 224: model = buildModel(); // reconstruir systemInstruction
+  con precios actualizados
+- PERO buildModel() (líneas 416-426) construye un systemInstruction
+  que es solo la identidad estática del bot:
+      '<identidad>Eres el asistente virtual de Tacos Aragón...'
+- El menú (menuRaw) NO está en el systemInstruction — se inyecta
+  per-message vía getSkill() + menuParaIA en el prompt de cada llamada
+  (confirmado por comentario en líneas 413-414: "Las instrucciones
+  completas y el menú se inyectan por mensaje")
+- Por lo tanto, buildModel() reconstruye el modelo con el MISMO
+  systemInstruction idéntico cada vez. No tiene efecto útil.
+
+PROPUESTA: Eliminar la línea 224. En el SDK nuevo esto se resuelve
+solo porque ya no existe un objeto model que reconstruir — el modelo
+se pasa por llamada. La función sincronizarPreciosMenu() queda igual
+excepto que se borra esa línea:
+
+    menuRaw = nuevas.join('\n');
+    // (línea eliminada: model = buildModel() — era vestigial,
+    //  el menú se inyecta per-message, no en systemInstruction)
+    logInfo('Precios sincronizados desde Loyverse: ...');
+
+────────────────────────────────────────────────────────────────
+Corrección 3: Formato exacto para llamadas con imagen
+────────────────────────────────────────────────────────────────
+
+Así se construye imagenData actualmente (líneas 1467-1472):
+
+    buzon[chatId].imagen = {
+        inlineData: {
+            data: media.data,       // base64 string
+            mimeType: media.mimetype // ej: "image/jpeg"
+        }
+    };
+
+Se pasa como model.generateContent([prompt, imagenData]) donde prompt
+es un string e imagenData es { inlineData: {...} }.
+
+En el SDK nuevo, ai.models.generateContent() acepta contents como
+string | Part[]. El objeto { inlineData: { data, mimeType } } es un
+Part válido en ambos SDKs. Pero el string del prompt necesita
+convertirse a un Part de tipo texto cuando va en array.
+
+D4 CORREGIDO — función llamarModelo con soporte de imagen:
+
+    async function llamarModelo(contenido) {
+        // contenido puede ser:
+        //   - string (solo texto)
+        //   - [string, {inlineData: {data, mimeType}}] (texto + imagen)
+        let contents;
+        if (Array.isArray(contenido)) {
+            // Convertir [promptStr, imagenPart] → [{ text: promptStr }, imagenPart]
+            contents = contenido.map(c => typeof c === 'string' ? { text: c } : c);
+        } else {
+            contents = contenido; // string directo
+        }
+
+        return ai.models.generateContent({
+            model: MODEL_PRINCIPAL,
+            contents,
+            config: {
+                ...generationConfig,
+                systemInstruction: SYSTEM_INSTRUCTION,
+            },
+        });
+    }
+
+D7 CORREGIDO — Llamada exacta en línea 1647:
+
+    // ANTES (línea 1645-1657):
+    if (imagenData) {
+        result = await conTimeout(
+            model.generateContent([prompt, imagenData]),
+            TIMEOUT_IA, 'Timeout: Gemini tardó más de 60 segundos'
+        );
+    } else {
+        result = await conTimeout(
+            model.generateContent(prompt),
+            TIMEOUT_IA, 'Timeout: Gemini tardó más de 60 segundos'
+        );
+    }
+
+    // DESPUÉS:
+    if (imagenData) {
+        result = await conTimeout(
+            llamarModelo([prompt, imagenData]),
+            TIMEOUT_IA, 'Timeout: Gemini tardó más de 60 segundos'
+        );
+    } else {
+        result = await conTimeout(
+            llamarModelo(prompt),
+            TIMEOUT_IA, 'Timeout: Gemini tardó más de 60 segundos'
+        );
+    }
+
+La construcción de imagenData en líneas 1467-1472 NO cambia — el formato
+{ inlineData: { data, mimeType } } es compatible con ambos SDKs.
+La conversión la hace llamarModelo() internamente.
+
+Línea 824 (resumen de emergencia) y línea 1676 (reintento): Misma
+mecánica — model.generateContent(x) → llamarModelo(x).
+
+
+================================================================
+DECISIONES CONFIRMADAS (sección I resuelta)
+================================================================
+
+#  Decisión                Valor
+─  ───────────────────────  ──────────────────────────────────────
+1  modelFlash               Se queda en SDK legacy, no migrar
+2  Schema format            responseSchema con Type.X primero;
+                            JSON Schema puro solo si falla el script
+3  Modelo                   gemini-3-flash-preview ahora, no esperar GA
+4  Script de prueba          Sí, crear test_sdk_nuevo.js como paso
+                            obligatorio antes de tocar index.js
+5  thinkingLevel            'minimal'
+6  nivel3_retencion.js      Fase 2, sin tocar
+
+
+================================================================
+PLAN v2 COMPLETO — LISTA DE CAMBIOS
+================================================================
+
+────────────────────────────────────────────────────────────────
+Archivos a tocar (4 archivos + 1 nuevo)
+────────────────────────────────────────────────────────────────
+
+#  Archivo                         Cambios
+─  ──────────────────────────────  ──────────────────────────────────────
+1  package.json                    Agregar @google/genai; mantener
+                                   @google/generative-ai
+2  index.js                        8 bloques: import, init, schema types,
+                                   generationConfig, eliminar buildModel,
+                                   agregar llamarModelo, geminiText dual,
+                                   reemplazar 5 llamadas a generateContent
+3  utilidades/token_tracker.js     Fallback dual en registrar():
+                                   result?.usageMetadata ||
+                                   result?.response?.usageMetadata
+4  docker-compose.yml +            GEMINI_MODEL=gemini-3-flash-preview
+   ecosystem.config.js
+
+Archivo nuevo:
+5  utilidades/test_sdk_nuevo.js    Script de validación pre-deploy
+                                   (no toca producción)
+
+────────────────────────────────────────────────────────────────
+Archivos que NO se tocan
+────────────────────────────────────────────────────────────────
+
+✗ datos/instrucciones.txt
+✗ loyverse_integration.js
+✗ estado_pedido.js
+✗ RESPONSE_SCHEMA estructura/campos (solo SchemaType.X → Type.X)
+✗ Pipeline de mensajes (buzón, buffer 15s, anti-inyección, admin cmds)
+✗ modelFlash (sigue gemini-2.5-flash con SDK legacy)
+✗ utilidades/nivel3_retencion.js
+✗ utilidades/test_conversaciones.js
+✗ tests/json_mode.test.js
+✗ History/memoria (sigue string plano en SQLite)
+✗ Function calling (no se implementa)
+✗ Thought signatures (no se implementan)
+
+────────────────────────────────────────────────────────────────
+Diff conceptual completo v2
+────────────────────────────────────────────────────────────────
+
+D1 — Import e inicialización (index.js líneas 6 y 322)
+
+    ANTES:
+        const { GoogleGenerativeAI, SchemaType } = require('@google/generative-ai');
+        const genAI = new GoogleGenerativeAI(API_KEY);
+
+    DESPUÉS:
+        const { GoogleGenAI, Type } = require('@google/genai');
+        const { GoogleGenerativeAI } = require('@google/generative-ai');
+        const ai = new GoogleGenAI({ apiKey: API_KEY });
+        const genAILegacy = new GoogleGenerativeAI(API_KEY);
+
+
+D2 — RESPONSE_SCHEMA (líneas 336-401)
+
+    Buscar/reemplazar mecánico (~15 ocurrencias):
+        SchemaType.OBJECT  → Type.OBJECT
+        SchemaType.STRING  → Type.STRING
+        SchemaType.BOOLEAN → Type.BOOLEAN
+        SchemaType.ARRAY   → Type.ARRAY
+        SchemaType.INTEGER → Type.INTEGER
+
+
+D3 — generationConfig + eliminación de buildModel (líneas 404-428)
+
+    ANTES:
+        const generationConfig = {
+            temperature: 0.3, topP: 0.9, topK: 40,
+            maxOutputTokens: 4096,
+            responseMimeType: 'application/json',
+            responseSchema: RESPONSE_SCHEMA,
+        };
+
+        function buildModel() {
+            const systemInstruction = '...';
+            return genAI.getGenerativeModel({
+                model: 'gemini-2.5-pro',
+                generationConfig,
+                systemInstruction,
+            });
+        }
+        let model = buildModel();
+
+    DESPUÉS:
+        const MODEL_PRINCIPAL = process.env.GEMINI_MODEL || 'gemini-3-flash-preview';
+
+        const generationConfig = {
+            temperature: 0.3, topP: 0.9, topK: 40,
+            maxOutputTokens: 4096,
+            responseMimeType: 'application/json',
+            responseSchema: RESPONSE_SCHEMA,
+            thinkingConfig: { thinkingLevel: 'minimal' },
+        };
+
+        const SYSTEM_INSTRUCTION =
+            '<identidad>Eres el asistente virtual de Tacos Aragón (Bot Aragón). ' +
+            'Responde SIEMPRE en JSON con la estructura ' +
+            '{texto, orden_confirmada, orden, estado_delta, pedir_humano}. ' +
+            'Las instrucciones completas, reglas y menú se proveen en ' +
+            'cada mensaje del usuario.</identidad>';
+
+        // buildModel() ELIMINADO — en el SDK nuevo el modelo se pasa por llamada
+        // let model = buildModel() ELIMINADO
+
+    En sincronizarPreciosMenu() línea 224:
+        ELIMINADA: model = buildModel(); // era vestigial
+
+
+D4 — llamarModelo() con soporte de imagen (NUEVO)
+
+    async function llamarModelo(contenido) {
+        let contents;
+        if (Array.isArray(contenido)) {
+            contents = contenido.map(c => typeof c === 'string' ? { text: c } : c);
+        } else {
+            contents = contenido;
+        }
+        return ai.models.generateContent({
+            model: MODEL_PRINCIPAL,
+            contents,
+            config: {
+                ...generationConfig,
+                systemInstruction: SYSTEM_INSTRUCTION,
+            },
+        });
+    }
+
+
+D5 — geminiText() con fallback dual (líneas 326-331)
+
+    ANTES:
+        const parts = result?.response?.candidates?.[0]?.content?.parts;
+
+    DESPUÉS:
+        const parts = result?.candidates?.[0]?.content?.parts
+                   || result?.response?.candidates?.[0]?.content?.parts;
+
+
+D6 — tokenTracker.registrar() fallback dual (token_tracker.js:42)
+
+    ANTES:
+        const meta = result?.response?.usageMetadata;
+
+    DESPUÉS:
+        const meta = result?.usageMetadata || result?.response?.usageMetadata;
+
+
+D7 — Llamadas a generateContent (5 sitios en index.js)
+
+    Línea 824:
+        ANTES:  model.generateContent(promptResumen)
+        DESPUÉS: llamarModelo(promptResumen)
+
+    Línea 1647:
+        ANTES:  model.generateContent([prompt, imagenData])
+        DESPUÉS: llamarModelo([prompt, imagenData])
+
+    Línea 1653:
+        ANTES:  model.generateContent(prompt)
+        DESPUÉS: llamarModelo(prompt)
+
+    Línea 1676:
+        ANTES:  imagenData ? model.generateContent([prompt, imagenData])
+                           : model.generateContent(prompt)
+        DESPUÉS: imagenData ? llamarModelo([prompt, imagenData])
+                            : llamarModelo(prompt)
+
+
+D8 — modelFlash SIN CAMBIOS (sigue SDK legacy)
+
+    const modelFlash = genAILegacy.getGenerativeModel({
+        model: "gemini-2.5-flash",
+        generationConfig: { temperature: 0.3, maxOutputTokens: 1024 },
+    });
+
+    Llamadas en líneas 238 y 871: sin cambios.
+
+
+D9 — Env vars en docker-compose.yml y ecosystem.config.js
+
+    ANTES:  GEMINI_MODEL=gemini-2.5-flash (ignorado por código)
+    DESPUÉS: GEMINI_MODEL=gemini-3-flash-preview (ahora sí leído)
+
+
+────────────────────────────────────────────────────────────────
+Riesgos identificados
+────────────────────────────────────────────────────────────────
+
+#  Riesgo                                   Prob.   Impacto  Mitigación
+─  ────────────────────────────────────────  ──────  ───────  ──────────────────────────────
+1  gemini-3-flash-preview no soporta         Media   Alto     Probar con script aislado
+   responseSchema con Type.X — posible                        antes de tocar producción
+   que necesite responseJsonSchema
+
+2  Formato de respuesta del SDK nuevo        Media   Alto     Fallbacks duales en
+   difiere en candidates/usageMetadata                        geminiText y tokenTracker
+
+3  gemini-3-flash-preview es preview —       Media   Alto     Rollback a imagen Docker
+   rate limits, downtime posible                              pre-gemini3
+
+4  Dos SDKs en paralelo — peso extra         Baja    Bajo     Temporal: migrar modelFlash
+   en node_modules                                            en fase 2
+
+5  Quality regression — Flash 3 peor         Media   Alto     Probar 20+ conversaciones
+   que Pro 2.5 para pedidos                                   antes de abrir al público
+
+6  Multimodal (imágenes) — formato de        Media   Medio    Test manual con foto de menú
+   Parts podría diferir                                       en test_sdk_nuevo.js
+
+7  Rollback no es instantáneo porque         Alto    Medio    Docker image taggeada
+   cambiamos SDK, no basta env var           (cierto)         pre-gemini3
+
+8  llamarModelo() con Parts podría no        Media   Medio    test_sdk_nuevo.js debe
+   funcionar si SDK espera estructura                         incluir test con imagen
+   contents diferente (ej: role+parts)
+
+
+────────────────────────────────────────────────────────────────
+Orden de ejecución
+────────────────────────────────────────────────────────────────
+
+PASO 1: npm install @google/genai
+        (verificar que instala sin conflictos con legacy)
+
+PASO 2: Crear y correr utilidades/test_sdk_nuevo.js
+        Tests obligatorios:
+        - Init de GoogleGenAI
+        - generateContent con RESPONSE_SCHEMA completo y Type.X
+        - generateContent con imagen (base64 inlineData)
+        - Verificar que response.candidates[0].content.parts existe
+        - Verificar que response.usageMetadata tiene promptTokenCount
+        - Verificar que thinkingConfig: { thinkingLevel: 'minimal' } se acepta
+        - Probar 3+ prompts de pedidos distintos
+
+PASO 3: Si test pasa → aplicar los 8 cambios a index.js
+
+PASO 4: Aplicar cambio a token_tracker.js
+
+PASO 5: Actualizar GEMINI_MODEL en docker-compose.yml y ecosystem.config.js
+
+PASO 6: docker tag bot-tacos bot-tacos:pre-gemini3
+
+PASO 7: docker compose up -d --build bot
+
+PASO 8: Verificación funcional con WhatsApp real:
+        1. Enviar "Hola" → saludo (JSON parseado OK)
+        2. Enviar "Quiero 3 tacos de asada con todo para recoger" → cuenta
+        3. Confirmar pedido → orden_confirmada: true + Loyverse
+        4. Enviar imagen → procesada sin error
+        5. GET /tokens → stats con modelo correcto
+        6. docker logs bot-tacos --tail 100 → sin errores
+
+PASO 9: Monitoreo primeras 2 horas
+        - Sin respuestas vacías repetidas
+        - Token tracker registra correctamente
+        - Calidad de respuestas comparable a gemini-2.5-pro
+
+
+────────────────────────────────────────────────────────────────
+Procedimiento de rollback
+────────────────────────────────────────────────────────────────
+
+Tiempo estimado: ~2 minutos
+
+    # OPCIÓN 1: Imagen Docker anterior (más rápido, <1 min)
+    docker stop bot-tacos
+    docker run -d --name bot-tacos [mismos flags] bot-tacos:pre-gemini3
+
+    # OPCIÓN 2: Git revert (si la imagen fue borrada)
+    cd ~/bot-tacos
+    git revert HEAD
+    docker compose up -d --build bot
+
+IMPORTANTE: Rollback vía GEMINI_MODEL=gemini-2.5-pro en env var
+NO es suficiente porque el SDK nuevo tiene API diferente al legacy.
+Usar siempre imagen Docker o git revert.
+
+
+────────────────────────────────────────────────────────────────
+Tiempo estimado total: ~80 minutos
+────────────────────────────────────────────────────────────────
+
+Paso                                          Minutos
+────────────────────────────────────────────  ───────
+Crear script de prueba del SDK nuevo           15
+Modificar index.js (8 bloques)                 20
+Modificar token_tracker.js                      5
+Modificar package.json + npm install            5
+Actualizar docker-compose.yml y ecosystem       5
+Correr script de prueba aislado                10
+Taggear imagen Docker actual                    2
+Build + deploy                                  5
+Prueba funcional con WhatsApp                  15
+TOTAL                                          ~80 min
+
+
+────────────────────────────────────────────────────────────────
+Fuentes consultadas
+────────────────────────────────────────────────────────────────
+
+- https://ai.google.dev/gemini-api/docs/models/gemini-3-flash-preview
+- https://ai.google.dev/gemini-api/docs/gemini-3
+- https://ai.google.dev/gemini-api/docs/migrate
+- https://ai.google.dev/gemini-api/docs/structured-output
+- https://github.com/googleapis/js-genai

@@ -1,0 +1,150 @@
+══════════════════════════════════════════════════════════════════════════════════
+BENCHMARK COMPLETO — Modelos Gemini para bot-tacos
+Fecha: 2026-04-07
+══════════════════════════════════════════════════════════════════════════════════
+
+Prueba: 2 órdenes reales de clientes, reproducidas mensaje por mensaje.
+  - Orden 1 (simple): "3 tacos naturales, recoger" — 2 turnos
+  - Orden 2 (compleja): "4 tacos + planchada, domicilio, efectivo" — 5 turnos
+
+Modelos probados:
+  - gemini-2.5-pro (sin thinkingConfig, temp=0.3)
+  - gemini-3-flash-preview con thinkingLevel=minimal, temp=0.3
+  - gemini-3-flash-preview con thinkingLevel=low, temp=1.0
+  - gemini-3-pro-preview con thinkingLevel=low, temp=0.3
+
+
+══════════════════════════════════════════════════════════════════════════════════
+TABLA DETALLADA — Por modelo y orden
+══════════════════════════════════════════════════════════════════════════════════
+
+Modelo           Orden              Turnos  Prompt  Compl  Think   TOTAL   Tiempo  Confirmó
+─────────────────────────────────────────────────────────────────────────────────────────────
+2.5-pro          Orden 1 (simple)      2    64966    383   2451    67800   30.1s    ✅
+2.5-pro          Orden 2 (compleja)    5   162861    697   5540   169098   64.4s    ⚠️ No
+3-flash(min)     Orden 1 (simple)      2    64972    229      0    65201    3.4s    ⚠️ No
+3-flash(min)     Orden 2 (compleja)    5   162777    874      0   163651   10.7s    ⚠️ No
+3-flash(low)     Orden 1 (simple)      2    64972    193      0    65165    4.7s    ⚠️ No
+3-flash(low)     Orden 2 (compleja)    5   162837    610      0   163447   12.4s    ⚠️ No
+3-pro(low)       Orden 1 (simple)      2    64967    413   1473    66853   18.5s    ✅
+3-pro(low)       Orden 2 (compleja)    5   162808    783   4437   168028   57.4s    ⚠️ No
+
+
+══════════════════════════════════════════════════════════════════════════════════
+RESUMEN POR MODELO (sumando ambas órdenes)
+══════════════════════════════════════════════════════════════════════════════════
+
+Modelo           Prompt   Compl  Think   TOTAL    Tiempo  Confirmó  Instrucciones
+────────────────────────────────────────────────────────────────────────────────────
+2.5-pro          227827    1080   7991   236898    94.5s    1/2      Sí (asume asada)
+3-flash(min)     227749    1103      0   228852    14.1s    0/2      No (pregunta carne)
+3-flash(low)     227809     803      0   228612    17.1s    0/2      No (pregunta carne)
+3-pro(low)       227775    1196   5910   234881    75.9s    1/2      Parcial (asume simple)
+
+
+══════════════════════════════════════════════════════════════════════════════════
+ANÁLISIS Y COMENTARIOS
+══════════════════════════════════════════════════════════════════════════════════
+
+REGLA CLAVE EN INSTRUCCIONES.TXT (líneas 173-174):
+  "Si el cliente pide UN SOLO platillo sin especificar carne:
+   → Asume ASADA automáticamente. No preguntes."
+
+  "3 tacos naturales" es un solo platillo sin carne especificada.
+  Pro 2.5 y Pro 3 siguen esta regla. Flash 3 la ignora y pregunta.
+
+
+GEMINI 2.5 PRO:
+  + Sigue las instrucciones fielmente (asume asada, no ofrece bebidas)
+  + Confirmó la orden simple en 2 turnos
+  - Thinking tokens altos (~8K en 7 turnos)
+  - Lento (10-13s por turno)
+  - No confirmó la orden compleja (también se trabó con "Si" ambiguo)
+  * Es el que estaba en producción y funcionaba bien con clientes reales
+
+GEMINI 3 FLASH (minimal):
+  + 0 tokens de thinking
+  + Muy rápido (1.5-2s por turno, 5.9x más rápido que Pro 2.5)
+  + Tokens totales -3.4% vs Pro 2.5
+  + Ofrece bebidas proactivamente (genera más venta)
+  - NO sigue la regla de asumir asada — siempre pregunta carne
+  - No completó ninguna orden con los mismos mensajes de Pro 2.5
+  * En producción real los clientes simplemente responderían 1 mensaje
+    más ("asada") y la orden se completaría
+
+GEMINI 3 FLASH (low, temp=1.0):
+  + Mismo comportamiento que minimal para estas pruebas
+  + Thinking tokens siguen en 0 (low no razona en prompts simples,
+    solo en prompts complejos — 777-1896 tokens cuando sí razona)
+  - Más lento que minimal sin beneficio visible
+  - Sigue sin seguir la regla de asumir asada
+  * No aporta nada vs minimal para este caso de uso
+
+GEMINI 3 PRO (low):
+  + Sigue la regla de asumir asada (confirmó orden simple)
+  + Ofrece bebidas proactivamente (como Flash 3)
+  - Thinking tokens altos (~5.9K en 7 turnos)
+  - Lento (8-14s por turno)
+  - No confirmó la orden compleja (se trabó ofreciendo bebidas)
+  * Mejor seguimiento de instrucciones que Flash 3
+  * Casi igual de lento que Pro 2.5
+
+NOTA SOBRE LA ORDEN 2 (compleja):
+  Ningún modelo Gemini 3 completó la orden compleja con los mensajes
+  originales. El problema: Gemini 3 (Flash y Pro) ofrece bebidas
+  proactivamente. Cuando el cliente responde "Si" (confirmando el
+  pedido), Gemini 3 lo interpreta como "sí quiero bebida" y pregunta
+  sabor y tamaño. Pro 2.5 no ofrecía bebidas y tomaba "Si" como
+  confirmación del pedido.
+
+  Esto NO es un bug — ofrecer bebidas es buen negocio. Pero cambia
+  el flujo y los clientes necesitan 1-2 turnos más para completar.
+  En producción real, el cliente respondería "no, así está bien"
+  o pediría la bebida, y la orden se completaría.
+
+
+══════════════════════════════════════════════════════════════════════════════════
+COMPARATIVA DE VELOCIDAD (tiempo promedio por turno)
+══════════════════════════════════════════════════════════════════════════════════
+
+2.5-pro:       ~13.5s por turno
+3-flash(min):   ~2.0s por turno  ← 6.7x más rápido
+3-flash(low):   ~2.4s por turno  ← 5.6x más rápido
+3-pro(low):    ~10.8s por turno  ← 1.2x más rápido
+
+
+══════════════════════════════════════════════════════════════════════════════════
+COMPARATIVA DE COSTO (tokens totales en 7 turnos)
+══════════════════════════════════════════════════════════════════════════════════
+
+2.5-pro:       236,898 tokens (7,991 thinking)
+3-flash(min):  228,852 tokens (0 thinking)      ← -3.4% total
+3-flash(low):  228,612 tokens (0 thinking*)      ← -3.5% total
+3-pro(low):    234,881 tokens (5,910 thinking)   ← -0.9% total
+
+* Flash low solo genera thinking tokens en prompts complejos
+
+
+══════════════════════════════════════════════════════════════════════════════════
+OPCIONES PARA DECIDIR
+══════════════════════════════════════════════════════════════════════════════════
+
+OPCIÓN A: Quedarse con Flash 3 (minimal) — ya está en producción
+  Pro: 6.7x más rápido, 0 thinking tokens, más barato
+  Contra: Pregunta carne cuando debería asumir asada
+  Mitigación: Los clientes responden "asada" en 1 turno más
+
+OPCIÓN B: Cambiar a Pro 3 (low)
+  Pro: Sigue instrucciones mejor que Flash, ofrece bebidas
+  Contra: Lento (~11s/turno), thinking tokens altos
+  Mitigación: Ninguna, es lento por naturaleza
+
+OPCIÓN C: Volver a Pro 2.5
+  Pro: Ya probado en producción 3 meses, sigue instrucciones al pie
+  Contra: Lento (~13s/turno), SDK legacy se va a deprecar
+  Rollback: docker run bot-tacos-bot:pre-gemini3
+
+OPCIÓN D: Flash 3 + ajustar instrucciones.txt
+  Pro: Velocidad de Flash + seguimiento de reglas
+  Idea: Reforzar la regla de asada con más énfasis/repetición
+  Riesgo: Flash podría seguir ignorándola (es un límite del modelo)

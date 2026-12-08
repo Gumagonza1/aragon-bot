@@ -1,0 +1,313 @@
+================================================================
+PLAN v3 — Migración Gemini 2.5 Pro → Gemini 3 Flash + SDK nuevo
+Fecha: 2026-04-07
+Proyecto: bot-tacos (WhatsApp bot - Tacos Aragón)
+================================================================
+
+Cambios vs v2:
+  - Ajuste 1: Plan B explícito si responseSchema con Type.X falla
+  - Ajuste 2: test_sdk_nuevo.js con tests de thinking/parts
+  - Ajuste 3: Notificación al admin vía mensajes_queue antes/después
+
+
+================================================================
+AJUSTE 1 — Plan B si responseSchema con Type.X falla
+================================================================
+
+Criterio: DOS intentos máximo, después ABORTAR.
+
+INTENTO 1: responseSchema con Type.X (como está en el plan)
+
+    const RESPONSE_SCHEMA = {
+        type: Type.OBJECT,
+        properties: {
+            texto: { type: Type.STRING, ... },
+            ...
+        }
+    };
+    config: {
+        responseSchema: RESPONSE_SCHEMA,
+        responseMimeType: 'application/json',
+    }
+
+    Si test_sdk_nuevo.js pasa → continuar con el plan.
+
+INTENTO 2: Si falla → convertir a JSON Schema puro:
+
+    const RESPONSE_SCHEMA = {
+        type: "object",
+        properties: {
+            texto: { type: "string", ... },
+            orden_confirmada: { type: "boolean", ... },
+            orden: {
+                type: "object",
+                nullable: true,
+                properties: {
+                    items: {
+                        type: "array",
+                        items: {
+                            type: "object",
+                            properties: {
+                                qty:  { type: "integer" },
+                                name: { type: "string" },
+                                mods: { type: "string" }
+                            },
+                            required: ["qty", "name"]
+                        }
+                    },
+                    total:       { type: "integer" },
+                    metodo_pago: { type: "string", enum: ["efectivo","transferencia","tarjeta","link de pago"] },
+                    modalidad:   { type: "string", enum: ["domicilio","recoger"] },
+                    costo_envio: { type: "integer", nullable: true },
+                    descuento:   { type: "string", nullable: true }
+                },
+                required: ["items","total","metodo_pago","modalidad"]
+            },
+            estado_delta: {
+                type: "object",
+                nullable: true,
+                properties: {
+                    productos: {
+                        type: "array",
+                        nullable: true,
+                        items: {
+                            type: "object",
+                            properties: {
+                                nombre:        { type: "string" },
+                                cantidad:      { type: "integer" },
+                                carne:         { type: "string", nullable: true },
+                                modificadores: { type: "string", nullable: true }
+                            },
+                            required: ["nombre","cantidad"]
+                        }
+                    },
+                    modalidad:   { type: "string", nullable: true },
+                    pago_metodo: { type: "string", nullable: true },
+                    total:       { type: "integer", nullable: true },
+                    costo_envio: { type: "integer", nullable: true }
+                }
+            },
+            pedir_humano: { type: "boolean" }
+        },
+        required: ["texto","orden_confirmada","pedir_humano"]
+    };
+
+    Y usar responseJsonSchema en vez de responseSchema:
+
+    config: {
+        responseJsonSchema: RESPONSE_SCHEMA,
+        responseMimeType: 'application/json',
+    }
+
+    Si este intento pasa → continuar con el plan usando JSON Schema puro.
+    Implica que el import cambia: ya no se necesita Type del SDK nuevo.
+
+        ANTES:  const { GoogleGenAI, Type } = require('@google/genai');
+        DESPUÉS: const { GoogleGenAI } = require('@google/genai');
+
+    Si este intento también falla → ABORTAR. No improvisar. Avisar al
+    admin por Telegram y replantear el approach.
+
+
+================================================================
+AJUSTE 2 — test_sdk_nuevo.js especificación completa
+================================================================
+
+El script debe incluir estos tests obligatorios, en este orden:
+
+TEST 1: Init básico
+    - Crear GoogleGenAI con apiKey
+    - Verificar que no lanza error
+
+TEST 2: generateContent con RESPONSE_SCHEMA + prompt simple
+    - Prompt: "Hola, ¿están abiertos?"
+    - Config: responseMimeType, responseSchema, thinkingConfig minimal
+    - Verificar: response parsea como JSON válido
+    - Verificar: JSON tiene campos texto, orden_confirmada, pedir_humano
+
+TEST 3: generateContent con prompt que requiere razonamiento
+    - Prompt: "Quiero 3 tacos de asada a $35 cada uno más envío $25.
+      Tengo un cupón GRACIAS10 de 10% de descuento.
+      Calcula el total con descuento y dime cuánto sería."
+    - Config: igual que TEST 2
+    - IMPRIMIR EN CONSOLA toda la estructura de parts:
+
+        console.log('=== ESTRUCTURA DE PARTS ===');
+        const parts = result.candidates[0].content.parts;
+        parts.forEach((p, i) => {
+            console.log(`Part[${i}]:`, JSON.stringify({
+                thought: p.thought,
+                hasText: !!p.text,
+                textPreview: (p.text || '').slice(0, 200)
+            }, null, 2));
+        });
+        console.log('=== FIN PARTS ===');
+
+    - Verificar: si hay parts con thought=true, el filtro los excluye
+    - Verificar: si NO hay parts con thought=true (porque minimal),
+      eso también es válido — documentar en consola
+    - Verificar: el JSON parseado tiene campos esperados
+
+TEST 4: generateContent con imagen (inlineData)
+    - Crear una imagen de prueba mínima (1x1 pixel PNG en base64)
+    - Contents: [{ text: "¿Qué ves en esta imagen?" }, { inlineData: { data: base64, mimeType: "image/png" } }]
+    - Verificar: responde sin error (el contenido no importa)
+
+TEST 5: usageMetadata
+    - Usar el result del TEST 2
+    - Verificar: result.usageMetadata existe
+    - Verificar: result.usageMetadata.promptTokenCount es número > 0
+    - Verificar: result.usageMetadata.candidatesTokenCount es número > 0
+    - Imprimir: todos los campos de usageMetadata para inspección visual
+
+        console.log('=== USAGE METADATA ===');
+        console.log(JSON.stringify(result.usageMetadata, null, 2));
+        console.log('=== FIN USAGE ===');
+
+RESULTADO:
+    - Si todos pasan → imprimir "✅ TODOS LOS TESTS PASARON"
+    - Si alguno falla → imprimir "❌ TEST N FALLÓ: [razón]" y salir con
+      exit code 1
+    - El script debe correr como: node utilidades/test_sdk_nuevo.js
+    - Usa la API key de process.env.GEMINI_KEY o datos/llave ia.txt
+
+
+================================================================
+AJUSTE 3 — Notificación al admin vía mensajes_queue
+================================================================
+
+Mecanismo verificado: mensajesDb.encolarMensaje(id, mensaje, origen)
+  - id: TEXT (PRIMARY KEY, debe ser único)
+  - mensaje: TEXT (el contenido)
+  - origen: TEXT (usar 'sistema')
+
+El bot principal lee esta queue cada ciclo y envía los mensajes
+pendientes a todos los admins.
+
+PASO 7 (antes del docker compose up):
+
+    Ejecutar desde la VM:
+
+    node -e "
+      const db = require('./datos/mensajes_db');
+      db.encolarMensaje(
+        'migracion-inicio-' + Date.now(),
+        '🔄 Iniciando migración del bot principal: gemini-2.5-pro → gemini-3-flash-preview',
+        'sistema'
+      );
+      console.log('Mensaje de inicio encolado');
+    "
+
+    NOTA: Este mensaje se enviará cuando el bot arranque con el código nuevo
+    y procese la queue. Si el bot no arranca, el mensaje queda en la DB sin
+    enviarse (lo cual es información útil para diagnóstico).
+
+PASO 8 (después de verificar que el contenedor arrancó OK):
+
+    Esperar ~30 segundos para que el bot procese la queue inicial, luego:
+
+    node -e "
+      const db = require('./datos/mensajes_db');
+      db.encolarMensaje(
+        'migracion-ok-' + Date.now(),
+        '✅ Migración completa. Modelo activo: gemini-3-flash-preview, thinkingLevel=minimal.\nComportamiento del bot puede variar ligeramente. MonitorBot por favor evalúa por corrección operativa, no por similitud al estilo previo.',
+        'sistema'
+      );
+      console.log('Mensaje de confirmación encolado');
+    "
+
+
+================================================================
+PLAN COMPLETO v3 — ORDEN DE EJECUCIÓN FINAL
+================================================================
+
+PASO 1: npm install @google/genai (dentro del proyecto)
+        Verificar que instala sin conflictos con el legacy.
+
+PASO 2: Crear utilidades/test_sdk_nuevo.js con los 5 tests
+        descritos en el ajuste 2.
+
+PASO 3: Correr test_sdk_nuevo.js
+        - Si pasa → continuar
+        - Si falla en responseSchema → aplicar Plan B intento 2
+          (JSON Schema puro + responseJsonSchema)
+        - Si intento 2 también falla → ABORTAR, avisar al admin
+
+PASO 4: Aplicar los 8 cambios a index.js:
+        D1: Import e inicialización (SDK nuevo + legacy para modelFlash)
+        D2: RESPONSE_SCHEMA SchemaType → Type (o JSON Schema puro si Plan B)
+        D3: generationConfig + thinkingConfig + eliminar buildModel
+        D4: Agregar llamarModelo() con soporte de imagen
+        D5: geminiText() con fallback dual
+        D7: Reemplazar 5 llamadas model.generateContent → llamarModelo
+        D8: modelFlash usa genAILegacy (sin cambios funcionales)
+        Línea 224: Eliminar model = buildModel() vestigial
+
+PASO 5: Aplicar cambio a utilidades/token_tracker.js (D6)
+
+PASO 6: Actualizar GEMINI_MODEL en docker-compose.yml y ecosystem.config.js
+
+PASO 7: Pre-deploy
+        a) docker tag bot-tacos bot-tacos:pre-gemini3
+        b) Encolar mensaje de inicio en mensajes_queue (ajuste 3)
+
+PASO 8: Deploy
+        docker compose up -d --build bot
+
+PASO 9: Verificación post-deploy
+        a) docker ps | grep bot-tacos (verificar running)
+        b) docker logs bot-tacos --tail 30 (sin errores)
+        c) curl -s http://localhost:3003/health (200 OK)
+        d) Esperar ~30 segundos
+        e) Encolar mensaje de confirmación en mensajes_queue (ajuste 3)
+
+PASO 10: Prueba funcional con WhatsApp real
+         1. "Hola" → saludo correcto
+         2. "Quiero 3 tacos de asada con todo para recoger" → cuenta
+         3. Confirmar pedido → orden_confirmada + Loyverse
+         4. Enviar imagen → procesada sin error
+         5. GET localhost:3003/tokens → stats correctos
+         6. docker logs bot-tacos --tail 100 → limpio
+
+PASO 11: Monitoreo primeras 2 horas
+
+
+================================================================
+ROLLBACK (sin cambios vs v2)
+================================================================
+
+    docker stop bot-tacos
+    docker run -d --name bot-tacos [flags] bot-tacos:pre-gemini3
+
+    O: git revert HEAD && docker compose up -d --build bot
+
+
+================================================================
+ARCHIVOS TOCADOS (resumen final)
+================================================================
+
+Modificados:
+  1. package.json — agregar @google/genai
+  2. index.js — 8 bloques de cambio
+  3. utilidades/token_tracker.js — fallback dual usageMetadata
+  4. docker-compose.yml — GEMINI_MODEL=gemini-3-flash-preview
+  5. ecosystem.config.js — GEMINI_MODEL=gemini-3-flash-preview
+
+Nuevo:
+  6. utilidades/test_sdk_nuevo.js — script de validación
+
+NO tocados:
+  - datos/instrucciones.txt
+  - loyverse_integration.js
+  - estado_pedido.js
+  - utilidades/nivel3_retencion.js
+  - utilidades/test_conversaciones.js
+  - tests/json_mode.test.js
+  - Pipeline completo de mensajes
+  - modelFlash (sigue SDK legacy + gemini-2.5-flash)
+  - Historia/memoria en SQLite
+
+
+================================================================
+TIEMPO ESTIMADO: ~80 minutos
+================================================================

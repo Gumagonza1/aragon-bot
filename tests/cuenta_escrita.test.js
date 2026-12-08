@@ -232,3 +232,14 @@ test('la instrucción para la IA menciona la marca y el campo cuenta', () => {
   assert.ok(ce.INSTRUCCION.includes('"cuenta"'));
   assert.ok(ce.INSTRUCCION.includes('<cuenta_la_escribe_el_codigo>') && ce.INSTRUCCION.includes('</cuenta_la_escribe_el_codigo>'));
 });
+
+test('una cotización ("¿cuánto sería por…?") también va con [CUENTA]; el precio de un producto lo dice la IA', () => {
+  assert.match(ce.INSTRUCCION, /cuánto\s+sale una combinación/);
+  assert.match(ce.INSTRUCCION, /modalidad "recoger"/);
+  assert.match(ce.INSTRUCCION, /precio de UN solo producto sí lo dices tú/);
+  // La cuenta de una cotización para recoger: renglones y TOTAL, sin envío
+  const r = ce.escribir('Serían:\n[CUENTA]', { items: PEDIDO, modalidad: 'recoger', envio: 0, buscar });
+  assert.ok(r.completa);
+  assert.ok(!/Env[íi]o/.test(r.texto));
+  assert.match(r.texto, /^Serían:\n/);
+});

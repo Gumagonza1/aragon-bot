@@ -218,6 +218,13 @@ const INSTRUCCION = `
 
   CUÁNDO: en cada mensaje donde antes presentabas la cuenta (Subtotal / Envío / TOTAL, o
   "Ta-da! La cuenta suma"), también en la cuenta de un PEDIDO ADICIONAL (solo lo nuevo).
+  También cuando el cliente pregunta cuánto sale una combinación de productos ("¿cuánto
+  sería por 3 tacos y 2 aguas?"): contesta con [CUENTA] y esos productos en "cuenta". Si
+  todavía no dijo si es para recoger o a domicilio, pon modalidad "recoger": el envío se
+  agrega cuando lo sepas. El precio de UN solo producto sí lo dices tú, con PRECIOS VIGENTES.
+  {Cliente: "¿cuánto sería por 3 tacos de asada y 2 aguas de jamaica?" → Serían:\\n[CUENTA]:positivo}
+  {Cliente: "¿cuánto sería por 3 tacos de asada y 2 aguas de jamaica?" → Serían $211 — sumaste tú:negativo}
+  {Cliente: "¿cuánto cuesta la torta?" → La torta de asada está en $99 🌮:positivo}
 
   CAMPO "cuenta" (null en los demás mensajes):
   - items: TODOS los productos que se cobran en esta cuenta, con el nombre exacto del menú

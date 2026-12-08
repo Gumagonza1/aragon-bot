@@ -503,7 +503,7 @@ function buildSchemaAndConfig() {
                             required: ['qty', 'name']
                         }
                     },
-                    total:        { type: Type.INTEGER, description: 'Total en pesos MXN (entero, máximo 99999)' },
+                    total:        { type: Type.INTEGER, description: 'El TOTAL de la última cuenta del historial (lo escribió el sistema); 0 si la cuenta va en este mismo mensaje. No lo sumes.' },
                     metodo_pago:  { type: Type.STRING, enum: ['efectivo', 'transferencia', 'tarjeta', 'link de pago', 'codi'] },
                     modalidad:    { type: Type.STRING, enum: ['domicilio', 'recoger'] },
                     costo_envio:  { type: Type.INTEGER, nullable: true },

@@ -72,12 +72,14 @@ function decidir(cadena, entrega, { yaAgregando = false } = {}) {
 }
 
 function instruccionPago(d) {
-    const total = `"💵 Total de tus pedidos: $[${d.porCobrar} + TOTAL de lo nuevo]"`;
+    // Sin número: lo nuevo lo cobra la cuenta que escribe el código, y la suma
+    // con lo de antes la pone corregirTotalPedidos.
+    const total = `"💵 Total de tus pedidos: $" (sin número: el sistema suma los $${d.porCobrar} de antes y el TOTAL de lo nuevo)`;
     const domicilio = d.modalidad === 'domicilio';
     switch (d.metodoPendiente) {
         case 'efectivo':
             return domicilio
-                ? `💵 PAGO: lo anterior se paga en efectivo al recibir ($${d.porCobrar}). Abajo de la cuenta de lo nuevo escribe ${total} y pregunta "¿Con cuánto vas a pagar, para llevarte cambio? 💵" por ese total de los pedidos (si ya dijo con cuánto y alcanza, confirma).`
+                ? `💵 PAGO: lo anterior se paga en efectivo al recibir ($${d.porCobrar}). Abajo de la cuenta de lo nuevo escribe ${total} y pregunta "¿Con cuánto vas a pagar, para llevarte cambio? 💵" por ese total de los pedidos (si ya dijo con cuánto, confirma con "paga con $[monto] por los pedidos": el sistema revisa si alcanza y pone el cambio).`
                 : `💵 PAGO: efectivo al recoger, sin preguntar. Abajo de la cuenta de lo nuevo escribe ${total}.`;
         case 'tarjeta':
             return `💵 PAGO: lo anterior se paga con tarjeta ($${d.porCobrar}); lo nuevo también, sin preguntar. Abajo de la cuenta de lo nuevo escribe ${total}.`;
@@ -120,7 +122,8 @@ function esTurnoAdicional(respuestaJSON, texto) {
         || /ADICIONAL DEL TICKET|va con tu pedido anterior/i.test(texto || '');
 }
 
-const RE_TOTAL_PEDIDOS = /(Total de tus pedidos:?\s*\$?)([\d,]+)/gi;
+// Con número, o sin él ("$", como lo pide el DATO INTERNO): se llena igual.
+const RE_TOTAL_PEDIDOS = /(Total de tus pedidos:?)[ \t]*(?:\$?[ \t]*[\d,]+|[^\n\d]*$)/gim;
 const RE_TOTAL_G = new RegExp(RE_TOTAL.source, 'gi');
 
 /**
@@ -133,7 +136,7 @@ function corregirTotalPedidos(texto, porCobrar) {
     const totales = [...texto.matchAll(RE_TOTAL_G)].map(m => parseInt(m[2].replace(/,/g, ''), 10));
     if (!totales.length) return { texto, corregido: false };
     const suma = porCobrar + Math.max(...totales);
-    const fuera = texto.replace(RE_TOTAL_PEDIDOS, `$1${suma}`);
+    const fuera = texto.replace(RE_TOTAL_PEDIDOS, (_, a) => `${a} $${suma}`);
     return { texto: fuera, corregido: fuera !== texto, suma };
 }
 

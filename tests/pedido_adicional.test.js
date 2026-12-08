@@ -79,7 +79,8 @@ test('efectivo a domicilio: "¿Con cuánto vas a pagar, para llevarte cambio?" p
     const b = pa.bloqueDatoInterno(pa.decidir([ticket('4851')], EN_COCINA));
     assert.match(b, /➕ PEDIDO ADICIONAL PERMITIDO/);
     assert.match(b, /ENVÍO DE LO NUEVO = \$0.*mismo viaje/);
-    assert.match(b, /Total de tus pedidos: \$\[175 \+ TOTAL de lo nuevo\]/);
+    assert.match(b, /"💵 Total de tus pedidos: \$" \(sin número: el sistema suma los \$175 de antes/);
+    assert.match(b, /paga con \$\[monto\] por los pedidos/);
     assert.match(b, /¿Con cuánto vas a pagar, para llevarte cambio\? 💵" por ese total/);
 });
 
@@ -126,6 +127,18 @@ test('el total de los pedidos lo suma el código', () => {
     assert.match(r.texto, /Total de tus pedidos: \$245/);
     assert.strictEqual(pa.corregirTotalPedidos(txt, 0).corregido, false, 'sin nada pendiente no se toca');
     assert.strictEqual(pa.corregirTotalPedidos('¿Con cuánto vas a pagar?', 175).corregido, false);
+});
+
+test('el total de los pedidos sin número (como lo pide el DATO INTERNO) también lo llena el código', () => {
+    const base = '1 × Taco de asada — $35\nSubtotal: $70\n🛵 Envío: $0 (va con tu pedido anterior)\n💰 TOTAL: $70\n';
+    for (const vacio of ['💵 Total de tus pedidos: $', '💵 Total de tus pedidos:', '💵 Total de tus pedidos: $[lo de antes + lo nuevo]']) {
+        const r = pa.corregirTotalPedidos(base + vacio + '\n\n¿Con cuánto vas a pagar?', 175);
+        assert.ok(r.corregido, vacio);
+        assert.ok(r.texto.includes('💵 Total de tus pedidos: $245\n\n¿Con cuánto vas a pagar?'), r.texto);
+    }
+    // Con el número bien puesto no cambia nada
+    const bien = base + '💵 Total de tus pedidos: $245';
+    assert.strictEqual(pa.corregirTotalPedidos(bien, 175).corregido, false);
 });
 
 test('restarItems: lo del ticket anterior no se vuelve a cobrar', () => {

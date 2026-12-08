@@ -116,10 +116,16 @@ function bloqueDatoInterno(d) {
     return partes.join(' ');
 }
 
-/** ¿Este turno es del pedido adicional? La bandera del JSON o las marcas del texto. */
+/**
+ * ¿Este turno es del pedido adicional? La bandera del JSON o las marcas del texto.
+ * Solo se pregunta cuando ya hay un pedido confirmado en curso (servicio_adicional.turno).
+ * [CUENTA] cuenta como marca: el renglón "va con tu pedido anterior" que antes
+ * escribía la IA (y servía de respaldo si olvidaba la bandera) ahora lo escribe el
+ * código, y con un pedido en curso una cuenta nueva solo puede ser de lo que agrega.
+ */
 function esTurnoAdicional(respuestaJSON, texto) {
     return respuestaJSON?.pedido_adicional === true
-        || /ADICIONAL DEL TICKET|va con tu pedido anterior/i.test(texto || '');
+        || /ADICIONAL DEL TICKET|va con tu pedido anterior|\[\s*CUENTA\s*\]/i.test(texto || '');
 }
 
 // Con número, o sin él ("$", como lo pide el DATO INTERNO): se llena igual.

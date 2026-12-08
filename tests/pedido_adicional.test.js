@@ -119,6 +119,12 @@ test('el turno es adicional por la bandera del JSON o por las marcas del texto',
     assert.ok(!pa.esTurnoAdicional({ pedido_adicional: false }, '¡Con mucho gusto! 😊'));
 });
 
+test('con un pedido en curso, una cuenta nueva ([CUENTA]) es de lo que agrega aunque la IA olvide la bandera', () => {
+    assert.ok(pa.esTurnoAdicional({ pedido_adicional: false }, '¡Anotado! 2 tacos 🌮\n\n[CUENTA]\n💵 Total de tus pedidos: $'));
+    assert.ok(pa.esTurnoAdicional(null, 'Serían:\n[ cuenta ]'));
+    assert.ok(!pa.esTurnoAdicional(null, '¡Anotado! Sin cebolla para ambos 📝'));
+});
+
 test('el total de los pedidos lo suma el código', () => {
     const txt = 'Subtotal: $70\n🛵 Envío: $0 (va con tu pedido anterior)\n💰 TOTAL: $70\n💵 Total de tus pedidos: $255';
     const r = pa.corregirTotalPedidos(txt, 175);

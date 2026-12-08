@@ -11,6 +11,7 @@ const preciosLoyverse = require('./precios_loyverse');
 const { notaEmpaque } = require('./empaque');
 const productoMenu = require('./producto_menu');
 const modsTicket = require('./modificadores_ticket');
+const comboTicket = require('./combo_ticket');
 const { normalizar } = productoMenu;
 const { extraerVerduras, extraerInstruccionesCustom, resolverLineNote } = modsTicket;
 
@@ -222,6 +223,11 @@ function carnesDelMenu() {
         }
     }
     return carnes;
+}
+
+/** Las piezas que llevan carne en este menú (taco, quesadilla, planchada…). */
+function piezasDelMenu() {
+    return comboTicket.piezasDe(productoMenu.catalogo(ITEMS_MAP), carnesDelMenu());
 }
 
 /** El producto del menú, o null si el nombre no es de uno solo. */
@@ -556,45 +562,17 @@ async function crearOrdenEnLoyverse(pedidoTexto, nombreCliente, numeroCliente, v
                 let lineNote = null;
                 
                 if (esComboProducto) {
-                    // 🎛️ COMBOS: Detectar si las instrucciones son uniformes o mixtas
-                    // Uniforme: "Combo del Amor (Planchada y taco, asada, con todo)" → modifiers
-                    // Mixto: "Combo del Amor (Planchada sin frijol, taco natural)" → line_note
-                    const gruposParen = gruposEntreParentesis(textoCompleto);
-                    const instrucciones = (gruposParen[0] || '').toLowerCase();
-                    
-                    // Contar instrucciones de verdura distintas
-                    const verdurasKeys = ['con todo', 'sin frijol', 'sin cebolla', 'sin picante', 'sin jugo', 'puro jugo', 'naturales', 'natural', 'sin verdura'];
-                    const verdurasEncontradas = verdurasKeys.filter(v => instrucciones.includes(v))
-                        // "naturales" trae adentro "natural": es una instrucción, no dos. Contarla
-                        // doble mandaba a la nota todo combo "naturales" y sin modificador.
-                        .filter((v, _, todas) => !(v === 'natural' && todas.includes('naturales')));
-
-                    // Detectar si hay múltiples carnes distintas (combinación especial por pieza)
-                    // Ej: "quesadillita de adobada y taquito de asada" → esMixto
-                    const carneKeys = ['asada', 'adobada', 'pastor', 'cabeza', 'tripa', 'chorizo', 'suadero', 'birria', 'lengua', 'arrachera', 'machaca'];
-                    const carnesEncontradas = carneKeys.filter(c => instrucciones.includes(c));
-
-                    const esMixto = verdurasEncontradas.length >= 2 || carnesEncontradas.length >= 2;
-                    
-                    if (esMixto) {
-                        // MIXTO: cada producto del combo lleva instrucciones distintas → todo a line_note
-                        if (gruposParen.length) {
-                            lineNote = gruposParen.join(' | ');
-                        } else if (verduras) {
-                            lineNote = verduras;
-                        }
-                        console.log(`  📦 Combo MIXTO → sin modifiers, line_note: "${lineNote || ''}"`);
-                    } else {
-                        // UNIFORME: misma instrucción para todo el combo → usar modifiers normal
-                        const resultado_mods = obtenerModificadoresLoyverse(textoCompleto, nombreProducto);
-                        modificadores = resultado_mods.modifiers;
-                        const yaEnModifier = resultado_mods.yaEnModifier;
-                        
-                        if (verduras) {
-                            lineNote = resolverLineNote(verduras, yaEnModifier);
-                        }
-                        console.log(`  📦 Combo UNIFORME → ${modificadores.length} modifier(s), note: "${lineNote || ''}"`);
-                    }
+                    // 🎛️ COMBOS: lo que es para todo el combo va como modificador
+                    // y lo repartido por pieza a la nota (combo_ticket.js).
+                    const renglon = comboTicket.armar(nombreProducto, textoCompleto, {
+                        mods: LOYVERSE_CONFIG?.modificadores,
+                        piezas: piezasDelMenu(),
+                        carnes: carnesDelMenu(),
+                        filtrar: (lista) => filtrarModificadoresValidos(lista, productoEncontrado.id),
+                    });
+                    modificadores = renglon.modificadores;
+                    lineNote = renglon.nota;
+                    console.log(`  📦 Combo → ${modificadores.length} modifier(s), note: "${lineNote || ''}"`);
                 } else {
                     // 🎛️ PRODUCTOS NORMALES: Usar modificadores vía API Loyverse
                     // Extraer instrucciones custom ANTES de buscar modifiers para evitar falsos matches

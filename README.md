@@ -13,7 +13,7 @@ Bot de pedidos por WhatsApp de **Tacos Aragón**, una taquería de Culiacán, Si
 >
 > El cliente que elige CoDi recibe el cobro **directo en la app de su banco**: no tiene que copiar una CLABE, escribir el monto ni mandar captura. Si no lo acepta en 6 minutos, le llega una liga de pey para pagar con CoDi o con tarjeta. **El pedido entra a la cocina solo cuando pey confirma el pago**, y el cliente recibe la confirmación por el mismo chat.
 >
-> Se construyó para el Hackatón México (noviembre de 2026) y hoy cobra pedidos reales. Detalle en [Cobro con CoDi vía pey](#cobro-con-codi-vía-pey).
+> Detalle en [Cobro con CoDi vía pey](#cobro-con-codi-vía-pey).
 
 ---
 

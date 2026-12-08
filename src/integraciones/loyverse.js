@@ -654,6 +654,24 @@ function resolverLineNote(verduras, yaEnModifier) {
 }
 
 // 🔍 HELPER: Buscar el producto más similar en ITEMS_MAP (un solo paso de scoring)
+const PALABRAS_DE_RELLENO = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'con', 'y']);
+const palabrasClave = (texto) => [...new Set(normalizar(texto).split(/\s+/)
+    .filter(p => p && !PALABRAS_DE_RELLENO.has(p)))].sort().join(' ');
+
+/** El único producto del catálogo con las mismas palabras clave; null si no hay o hay dos. */
+function buscarPorMismasPalabras(nombreNorm) {
+    const buscadas = palabrasClave(nombreNorm);
+    if (!buscadas) return null;
+    let hallado = null;
+    for (const [key, item] of Object.entries(ITEMS_MAP)) {
+        if (palabrasClave(key) !== buscadas) continue;
+        // Cada producto está dos veces en el mapa (con y sin acentos): eso no es ambigüedad.
+        if (hallado && (hallado.id !== item.id || hallado.variant_id !== item.variant_id)) return null;
+        hallado = item;
+    }
+    return hallado;
+}
+
 function buscarProducto(nombreRaw) {
     let nombreNorm = normalizar(nombreRaw);
 
@@ -665,7 +683,15 @@ function buscarProducto(nombreRaw) {
 
     // 1. Match exacto directo
     if (ITEMS_MAP[nombreNorm]) return ITEMS_MAP[nombreNorm];
-    
+
+    // 1b. Las mismas palabras, sin contar "de"/"del" ni el orden. "Agua de
+    //     Jamaica Litro" (así lo escribe el ejemplo del prompt) es "Agua Jamaica
+    //     litro" ($32); sin este paso ganaba "Agua" a secas ($0, precio abierto)
+    //     porque su nombre cabe completo adentro del pedido (paso 2), y la
+    //     cuenta y el ticket quedaban sin el precio de la bebida.
+    const porPalabras = buscarPorMismasPalabras(nombreNorm);
+    if (porPalabras) return porPalabras;
+
     // 2. Un solo recorrido con scoring
     let mejorMatch = null;
     let mejorScore = 0;

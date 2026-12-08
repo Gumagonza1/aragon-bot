@@ -2771,16 +2771,22 @@ client.on('message_create', async msg => {
                         }
                     }
 
-                    // 💵 El cambio de "paga con $X" lo pone el código. No en lo que se
-                    // agrega a un pedido: ahí puede estar pagando todo junto.
-                    if (!turnoAdicional) {
-                        const pago = cuentaEscrita.ajustarPago(text, totalCuenta ?? cuentaEscrita.totalDelTexto(text));
+                    // 💵 El cambio de "paga con $X" lo pone el código. En lo que se agrega
+                    // a un pedido que el repartidor cobra junto en efectivo, el monto
+                    // cubre todos los pedidos: lo pendiente de antes + lo nuevo.
+                    {
+                        const totalNuevo = totalCuenta ?? cuentaEscrita.totalDelTexto(text);
+                        const juntos = !!turnoAdicional && decisionAdicional?.metodoPendiente === 'efectivo'
+                            && decisionAdicional.porCobrar > 0;
+                        const totalPago = juntos && Number.isFinite(totalNuevo)
+                            ? decisionAdicional.porCobrar + totalNuevo : totalNuevo;
+                        const pago = cuentaEscrita.ajustarPago(text, totalPago, { juntos });
                         text = pago.texto;
                         // No alcanza: no se confirma. Pasa cuando dijo de entrada con
                         // cuánto paga y la IA confirmó sin saber el total (lo pone el
                         // código). Sin confirmación no se registra ni se cocina.
                         if (pago.faltan) {
-                            text = cuentaEscrita.sinConfirmacion(text, { pagaCon: pago.pagaCon, total: pago.pagaCon + pago.faltan });
+                            text = cuentaEscrita.sinConfirmacion(text, { pagaCon: pago.pagaCon, total: pago.pagaCon + pago.faltan, juntos });
                             if (respuestaJSON) { respuestaJSON.orden_confirmada = false; respuestaJSON.orden = null; }
                             console.log(`💵 ${memKey} paga con $${pago.pagaCon} y el total es $${pago.pagaCon + pago.faltan}: ` +
                                 `se quitó la confirmación y se le pregunta otra vez`);

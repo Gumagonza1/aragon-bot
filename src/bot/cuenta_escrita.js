@@ -27,8 +27,9 @@ const RE_TOTAL_G    = new RegExp(cuenta.RE_TOTAL.source, 'gi');
 const RE_ENVIO_KM_G = new RegExp(cuenta.RE_ENVIO_KM.source, 'gi');
 // "💳 PAGO: Efectivo (paga con $500)" — lo que va dentro del paréntesis.
 const RE_PAGO_EFECTIVO = /(PAGO:\s*Efectivo\s*\()([^)]*)(\))/i;
-// "paga con $500" y, si la IA ya lo puso, su ", cambio $158".
-const RE_PAGA_CON = /paga\s+con\s+\$?\s*([\d,]+)(?:\s*,?\s*(?:y\s+)?(?:su\s+)?cambio\s*(?:de\s*)?:?\s*\$?\s*[\d,]+)?/i;
+// "paga con $500" y, si la IA ya lo puso, su ", cambio $158". En lo que se
+// agrega a un pedido que se paga junto puede ir "paga con $300 por los pedidos".
+const RE_PAGA_CON = /paga\s+con\s+\$?\s*([\d,]+)(?:\s+por\s+(?:los|tus|sus|ambos|todos\s+los)\s+pedidos|\s+por\s+todo)?(?:\s*,?\s*(?:y\s+)?(?:su\s+)?cambio\s*(?:de\s*)?:?\s*\$?\s*[\d,]+)?/i;
 
 const numero = (s) => parseInt(String(s).replace(/,/g, ''), 10);
 
@@ -128,8 +129,11 @@ function totalDelTexto(texto) {
  * El cambio de "PAGO: Efectivo (paga con $X)" lo saca el código.
  * Con lo mismo que el total queda "paga exacto". Si paga con MENOS no se toca
  * nada: se devuelve `faltan` para que quien llama avise.
+ * `juntos`: lo que se agrega a un pedido que el repartidor cobra junto en
+ * efectivo. Entonces `total` es el de todos los pedidos y el renglón dice
+ * "paga con $X por los pedidos, cambio $C".
  */
-function ajustarPago(texto, total) {
+function ajustarPago(texto, total, { juntos = false } = {}) {
   const igual = { texto, pagaCon: null, cambio: null, faltan: null };
   if (!Number.isFinite(total) || !/ORDEN CONFIRMADA/i.test(String(texto || ''))) return igual;
   const m = texto.match(RE_PAGO_EFECTIVO);
@@ -137,7 +141,8 @@ function ajustarPago(texto, total) {
   if (!pc) return igual;   // "paga exacto", o no dijo con cuánto
   const pagaCon = numero(pc[1]);
   if (pagaCon < total) return { ...igual, pagaCon, faltan: total - pagaCon };
-  const nuevo = pagaCon === total ? 'paga exacto' : `paga con $${pagaCon}, cambio $${pagaCon - total}`;
+  const nuevo = pagaCon === total ? 'paga exacto'
+    : `paga con $${pagaCon}${juntos ? ' por los pedidos' : ''}, cambio $${pagaCon - total}`;
   const dentro = m[2].replace(RE_PAGA_CON, () => nuevo);
   return { texto: texto.replace(RE_PAGO_EFECTIVO, (_, a, b, z) => `${a}${dentro}${z}`),
     pagaCon, cambio: pagaCon - total, faltan: null };
@@ -152,14 +157,15 @@ function ajustarPago(texto, total) {
  * Se corta del renglón de la confirmación hasta el siguiente ===SEPARAR=== (o
  * el final): el bloque va siempre al final de su mensaje.
  */
-function sinConfirmacion(texto, { pagaCon, total }) {
+function sinConfirmacion(texto, { pagaCon, total, juntos = false }) {
   const t = String(texto || '');
   const i = t.search(/[^\n]*ORDEN CONFIRMADA/i);
   if (i < 0) return t;
   const j = t.indexOf('===SEPARAR===', i);
   const antes = t.slice(0, i).replace(/(?:\s*===SEPARAR===)?\s*$/, '');
   const despues = j < 0 ? '' : t.slice(j);
-  const pregunta = `Con $${pagaCon} no alcanza: el total es $${total}, te faltan $${total - pagaCon}. ¿Con cuánto vas a pagar?`;
+  const pregunta = `Con $${pagaCon} no alcanza: el total${juntos ? ' de tus pedidos' : ''} es $${total}, ` +
+    `te faltan $${total - pagaCon}. ¿Con cuánto vas a pagar?`;
   return `${antes}${antes ? '\n' : ''}${pregunta}${despues ? '\n' + despues : ''}`;
 }
 

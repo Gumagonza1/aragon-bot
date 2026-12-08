@@ -160,6 +160,27 @@ test('sinConfirmacion: si no alcanza se quita la ORDEN CONFIRMADA y se pregunta 
   assert.ok(r.endsWith('Con $500 no alcanza: el total es $540, te faltan $40. ¿Con cuánto vas a pagar?'));
 });
 
+test('ajustarPago juntos: en lo que se agrega, el cambio sale del total de los pedidos', () => {
+  // Ticket anterior $175 en efectivo + lo nuevo $70 = $245 (ejemplo de <pedido_adicional>)
+  const orden = (pago) => `✅ --- ORDEN CONFIRMADA --- ✅\n➕ ADICIONAL DEL TICKET #4851\n💰 TOTAL: $70\n💳 PAGO: Efectivo (${pago})`;
+  const fin = '(paga con $300 por los pedidos, cambio $55)';
+  assert.ok(ce.ajustarPago(orden('paga con $300 por los pedidos'), 245, { juntos: true }).texto.endsWith(fin));
+  // La IA sacó el cambio de lo nuevo ($70): el código lo corrige
+  assert.ok(ce.ajustarPago(orden('paga con $300 por los pedidos, cambio $230'), 245, { juntos: true }).texto.endsWith(fin));
+  // Sin "por los pedidos" el código lo agrega, para que el repartidor sepa qué cubre
+  assert.ok(ce.ajustarPago(orden('paga con $300'), 245, { juntos: true }).texto.endsWith(fin));
+  assert.ok(ce.ajustarPago(orden('paga con $245 por los pedidos'), 245, { juntos: true }).texto.endsWith('(paga exacto)'));
+  const r = ce.ajustarPago(orden('paga con $200 por los pedidos'), 245, { juntos: true });
+  assert.strictEqual(r.faltan, 45);
+  assert.strictEqual(r.texto, orden('paga con $200 por los pedidos'));
+});
+
+test('sinConfirmacion juntos: dice que es el total de los pedidos', () => {
+  const t = '[cuenta]\n✅ --- ORDEN CONFIRMADA --- ✅\n💳 PAGO: Efectivo (paga con $200 por los pedidos)';
+  assert.strictEqual(ce.sinConfirmacion(t, { pagaCon: 200, total: 245, juntos: true }),
+    '[cuenta]\nCon $200 no alcanza: el total de tus pedidos es $245, te faltan $45. ¿Con cuánto vas a pagar?');
+});
+
 test('sinConfirmacion: respeta lo que va antes de un ===SEPARAR=== y lo que sigue', () => {
   const t = '¡Anotado!\n===SEPARAR===\n✅ --- ORDEN CONFIRMADA --- ✅\n💳 PAGO: Efectivo (paga con $100)\n===SEPARAR===\nGracias 🌮';
   assert.strictEqual(ce.sinConfirmacion(t, { pagaCon: 100, total: 130 }),

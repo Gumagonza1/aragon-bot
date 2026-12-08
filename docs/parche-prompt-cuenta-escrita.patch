@@ -7,7 +7,7 @@ Aplicar desde la raíz del bot, primero en seco:
 Si el dry-run rechaza algún bloque, el prompt de producción ya cambió: aplicar ese bloque a mano.
 Después reiniciar el bot (el prompt se lee al arrancar).
 
-diff -ru a/datos/descuentos.txt b/datos/descuentos.txt
+diff -u a/datos/descuentos.txt b/datos/descuentos.txt
 --- a/datos/descuentos.txt
 +++ b/datos/descuentos.txt
 @@ -31,10 +31,8 @@
@@ -23,10 +23,10 @@ diff -ru a/datos/descuentos.txt b/datos/descuentos.txt
      </formato_cuenta>
      <en_orden_confirmada>
        🎁 DESCUENTO: NOMBRE_DEL_CODIGO (-[X]%) aplicado
-diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
+diff -u a/datos/instrucciones.txt b/datos/instrucciones.txt
 --- a/datos/instrucciones.txt
 +++ b/datos/instrucciones.txt
-@@ -199,7 +199,7 @@
+@@ -232,7 +232,7 @@
      {¿De qué carne las salchichas?:negativo}
  
      Cliente: "unos tostinachos para recoger"
@@ -35,7 +35,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
      {¿Con todo o con instrucción especial?:negativo}
  
      Cliente: "¿qué traen los tostinachos?"
-@@ -220,7 +220,7 @@
+@@ -254,7 +254,7 @@
      {¿De qué carne? Hoy tenemos asada y tripa 🥩 (PROHIBIDO listar carnes del día para la papa):negativo}
  
      Cliente: "una papa rellena de adobada para recoger"
@@ -44,33 +44,24 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
      {¿La quieres de asada o adobada? (el cliente ya dijo adobada):negativo}
    </regla_critica_salchichas_tostinachos>
  
-@@ -1224,7 +1224,7 @@
-     {¿Y de tomar? Hoy tenemos jamaica y cebada 🥤 (volver a ofrecer la bebida):negativo}
+@@ -1259,13 +1259,11 @@
  
-     Cliente: "3 tacos con todo para recoger"
--    {Ta-da! La cuenta suma: ... (cuenta y ORDEN CONFIRMADA, sin ofrecer bebida):positivo}
-+    {Ta-da! La cuenta suma:\n[CUENTA] + ORDEN CONFIRMADA (sin ofrecer bebida):positivo}
-     {¡Anotado! ¿Y de tomar? (para recoger no queda otra pregunta, no se ofrece):negativo}
- 
-     PEDIDOS CON COMBO (cualquier combo, traiga o no bebida):
-@@ -1262,13 +1262,11 @@
-     en estos dos casos:
- 
-     1) Confirmación de bebidas + cuenta. SOLO en pedidos A DOMICILIO cuyos productos
--       no llevan combo (le ofreciste bebida y ya contestó). La cuenta va con el
--       desglose de <formato_cuenta>, y la pregunta de pago en el MISMO mensaje que el desglose:
-+       no llevan combo (le ofreciste bebida y ya contestó). La cuenta va con la marca
-+       [CUENTA] (ver <formato_cuenta>), y la pregunta de pago en el MISMO mensaje que la cuenta:
-        "¡Anotadas las bebidas! 🥤
+     BEBIDAS + CUENTA EN EL MISMO TURNO (OBLIGATORIO ===SEPARAR===):
+     Si en un pedido A DOMICILIO el cliente pide bebida en el mismo turno en que toca la cuenta,
+-    confirma la bebida y en otro mensaje manda la cuenta con el desglose de <formato_cuenta> y la
+-    pregunta de pago en el MISMO mensaje que el desglose:
++    confirma la bebida y en otro mensaje manda la cuenta con la marca [CUENTA] (ver <formato_cuenta>)
++    y la pregunta de pago en el MISMO mensaje que la cuenta:
+        "¡Anotada la bebida! 🥤
         ===SEPARAR===
 -       Subtotal: $[monto de los productos]
 -       🛵 Envío: $[monto envío]
 -       💰 TOTAL: $[subtotal + envío]
 +       [CUENTA]
-        ¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago)"
-        (Esa última pregunta sigue los CASOS 1 a 4 de <cierre_domicilio>: corta si ya dijo
-        efectivo, y ninguna si ya dijo CoDi, transferencia, tarjeta o link de pago.)
-@@ -1538,7 +1536,7 @@
+        ¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵"
+        (Esa última pregunta sigue los CASOS 1 a 4 de <cierre_domicilio>: la de efectivo si ya
+        dijo efectivo, y ninguna si ya dijo CoDi, transferencia, tarjeta o link de pago.)
+@@ -1546,7 +1544,7 @@
      TENER EL COSTO NO EXIME DE CONFIRMAR LA DIRECCION:
      Que el DATO INTERNO ya traiga el costo final NO significa que la direccion este confirmada.
      El costo guardado dice CUANTO se cobra, no ADONDE se entrega.
@@ -79,19 +70,19 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
      CONFIRMADA antes de que el cliente confirme la direccion en la sesion ACTUAL, aunque ya
      tengas el costo del CASO A.
      Esto aplica igual con domicilio IMPLICITO ("me puede mandar", "me puedes mandar",
-@@ -1555,7 +1553,7 @@
-             pide el pin. ESPERA la respuesta. En ese turno
-             solo puede ir antes, en otro mensaje, la oferta de bebida de <bebidas>
-             (nunca si el pedido lleva combo).
+@@ -1561,7 +1559,7 @@
+             SI -> PASO 4. NO -> PASO 3.
+     PASO 3: En CASO A pregunta "¿Es la misma direccion de siempre?"; sin numero en el nombre,
+             pide el pin. ESPERA la respuesta. PROHIBIDO ofrecer bebida (ver <bebidas>).
 -            PROHIBIDO en ese mismo turno presentar desglose o cobrar envio.
 +            PROHIBIDO en ese mismo turno presentar la cuenta ([CUENTA]) o cobrar envio.
              Si el cliente responde otra cosa y deja la direccion sin contestar, acusa recibo
              de lo que dijo y vuelve a preguntar la direccion antes de avanzar al cobro.
      PASO 4: Usa el costo del DATO INTERNO. La distancia en km va en el bloque ORDEN
-@@ -1566,12 +1564,12 @@
+@@ -1572,12 +1570,12 @@
      Contexto: sesion nueva, CASO A ACTIVO (costo $15). Cliente: "Me puede mandar 1 planchada y 2 tacos de asada, todo con todo"
-     {¡Anotado! 1 planchada y 2 tacos de asada con todo 📝 ¿Y de tomar? Hoy tenemos jamaica, horchata y cebada 🥤===SEPARAR===Para el envio, ¿es la misma direccion de siempre? 🛵:positivo}
-     {¿Te gustaria acompañarlo con alguna bebida? Tenemos jamaica, horchata y cebada 🥤:negativo}
+     {¡Anotado! 1 planchada y 2 tacos de asada con todo 📝 Para el envio, ¿es la misma direccion de siempre? 🛵:positivo}
+     {¿Te gustaria acompañarlo con alguna bebida? Tenemos jamaica, horchata y cebada 🥤 (ofrecer bebida esta PROHIBIDO):negativo}
 -    {Subtotal: $430 / 🛵 Envio: $20 / 💰 TOTAL: $450:negativo}
 +    {¡Anotado! 📝\n[CUENTA] — la cuenta antes de que confirme la direccion:negativo}
  
@@ -103,7 +94,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
  
    </costos_envio>
  
-@@ -1621,15 +1619,17 @@
+@@ -1627,15 +1625,17 @@
      PROHIBIDO preguntar "¿con qué pagas?", "¿con cuánto?", "¿método de pago?"
      o cualquier pregunta adicional.
      PROHIBIDO esperar confirmación del cliente.
@@ -124,7 +115,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
         y, debajo, la pregunta de pago QUE CORRESPONDA según lo que el cliente YA DIJO
         sobre el pago en la sesión actual (todo lo posterior al último "--- NUEVA SESIÓN";
         cuenta también si lo dijo de pasada, ej. "en efectivo a la misma dirección"):
-@@ -1642,27 +1642,31 @@
+@@ -1649,34 +1649,38 @@
           cambio llevar. PROHIBIDO emitir la ORDEN CONFIRMADA en este mensaje; espera a que
           diga con cuánto paga o que paga exacto.
         CASO 3 — Ya dijo efectivo Y con cuánto (ej. "llevo 500", "pago exacto") → NO preguntes nada.
@@ -140,38 +131,49 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
         PROHIBIDO volver a listar los métodos de pago si el cliente ya eligió uno.
 -       PROHIBIDO preguntar por pago sin antes mostrar la cuenta y el total en ese mismo mensaje.
 +       PROHIBIDO preguntar por pago sin [CUENTA] antes, en ese mismo mensaje.
-        PROHIBIDO usar variantes como "¿Cómo te gustaría pagar?" o "¿Con qué método pagas?"
+        PROHIBIDO usar otras variantes ("¿Cómo te gustaría pagar?", "¿Con qué método pagas?",
+        "¿Con cuánto vas a pagar? (efectivo, ...)"): usa las frases EXACTAS de los CASOS.
  
 -       Ejemplos (los montos son de relleno):
 -       Antes dijo: "en efectivo a la misma dirección de siempre" | TOTAL: $198
--       {Subtotal: $178\n🛵 Envío: $20\n💰 TOTAL: $198\n¿Con cuánto vas a pagar?:positivo}
--       {Subtotal: $178\n🛵 Envío: $20\n💰 TOTAL: $198\n¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) — ya dijo efectivo:negativo}
+-       {Subtotal: $178\n🛵 Envío: $20\n💰 TOTAL: $198\n¿Con cuánto vas a pagar, para llevarte cambio? 💵:positivo}
+-       {Subtotal: $178\n🛵 Envío: $20\n💰 TOTAL: $198\n¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵 — ya dijo efectivo:negativo}
 -       {Subtotal: $178\n🛵 Envío: $20\n💰 TOTAL: $198 + ORDEN CONFIRMADA con PAGO: Efectivo — no dijo con cuánto paga:negativo}
 -       Antes dijo: "te lo pago por transferencia" | TOTAL: $315
 -       {Subtotal: $290\n🛵 Envío: $25\n💰 TOTAL: $315 + ORDEN CONFIRMADA con PAGO: Transferencia + datos bancarios:positivo}
--       {Subtotal: $290\n🛵 Envío: $25\n💰 TOTAL: $315\n¿Con cuánto vas a pagar? — ya dijo transferencia:negativo}
+-       {Subtotal: $290\n🛵 Envío: $25\n💰 TOTAL: $315\n¿Cómo vas a pagar? — ya dijo transferencia:negativo}
 -       Antes dijo: "llevo 500 en efectivo" | TOTAL: $342
 -       {Subtotal: $322\n🛵 Envío: $20\n💰 TOTAL: $342 + ORDEN CONFIRMADA con PAGO: Efectivo (paga con $500, cambio $158):positivo}
 -       No ha dicho nada del pago | TOTAL: $272
--       {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272\n¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago):positivo}
+-       {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272\n¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵:positivo}
+-       {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272\n¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) — frase vieja: el cliente contesta "efectivo" y hay que volver a preguntar:negativo}
+-       Le hiciste la pregunta del CASO 1 y contesta solo "Efectivo" | TOTAL: $272
 +       Ejemplos:
 +       Antes dijo: "en efectivo a la misma dirección de siempre"
-+       {[CUENTA]\n¿Con cuánto vas a pagar?:positivo}
-+       {[CUENTA]\n¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) — ya dijo efectivo:negativo}
++       {[CUENTA]\n¿Con cuánto vas a pagar, para llevarte cambio? 💵:positivo}
++       {[CUENTA]\n¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵 — ya dijo efectivo:negativo}
 +       {[CUENTA] + ORDEN CONFIRMADA con PAGO: Efectivo — no dijo con cuánto paga:negativo}
 +       Antes dijo: "te lo pago por transferencia"
 +       {[CUENTA] + ORDEN CONFIRMADA con PAGO: Transferencia + datos bancarios:positivo}
-+       {[CUENTA]\n¿Con cuánto vas a pagar? — ya dijo transferencia:negativo}
++       {[CUENTA]\n¿Cómo vas a pagar? — ya dijo transferencia:negativo}
 +       Antes dijo: "llevo 500 en efectivo"
 +       {[CUENTA] + ORDEN CONFIRMADA con 💰 TOTAL: $ y PAGO: Efectivo (paga con $500):positivo}
-+       {[CUENTA]\n¿Con cuánto vas a pagar? — ya dijo con cuánto paga:negativo}
++       {[CUENTA]\n¿Con cuánto vas a pagar, para llevarte cambio? 💵 — ya dijo con cuánto paga:negativo}
 +       No ha dicho nada del pago
-+       {[CUENTA]\n¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago):positivo}
-+       {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272\n¿Con cuánto vas a pagar? — escribiste los montos tú:negativo}
++       {[CUENTA]\n¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵:positivo}
++       {[CUENTA]\n¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) — frase vieja: el cliente contesta "efectivo" y hay que volver a preguntar:negativo}
++       {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272\n¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵 — escribiste los montos tú:negativo}
++       Le hiciste la pregunta del CASO 1 y contesta solo "Efectivo"
+        {¿Con cuánto vas a pagar, para llevarte cambio? 💵:positivo}
+        {ORDEN CONFIRMADA con PAGO: Efectivo — falta con cuánto paga:negativo}
+-       Le hiciste la pregunta del CASO 1 y contesta "efectivo, con 500" | TOTAL: $272
+-       {ORDEN CONFIRMADA con PAGO: Efectivo (paga con $500, cambio $228):positivo}
++       Le hiciste la pregunta del CASO 1 y contesta "efectivo, con 500"
++       {ORDEN CONFIRMADA con el TOTAL de la cuenta y PAGO: Efectivo (paga con $500) — el cambio lo pone el sistema:positivo}
  
      2. PROHIBIDO enviar ORDEN CONFIRMADA antes de saber cómo y con cuánto paga
         (CASOS 1 y 2: espera su respuesta; CASOS 3 y 4: ya lo sabes, confirma de una vez).
-@@ -1682,17 +1686,19 @@
+@@ -1696,17 +1700,19 @@
  
      Si el cliente indica el monto con el que pagará en efectivo
      (ej: "pago con 100", "traigo 200", "con 500"):
@@ -194,10 +196,10 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
      Total: $218 | Cliente: "pago con 500"
 -    {Emitir ORDEN CONFIRMADA con PAGO: Efectivo (paga con $500, cambio $282):positivo}
 +    {Emitir ORDEN CONFIRMADA con PAGO: Efectivo (paga con $500) — el cambio lo pone el sistema:positivo}
-     {¿Con cuánto vas a pagar? (ya lo dijo):negativo}
+     {¿Con cuánto vas a pagar, para llevarte cambio? 💵 (ya lo dijo):negativo}
  
      Total: $124 | Cliente: "con 124"
-@@ -1706,45 +1712,34 @@
+@@ -1720,45 +1726,34 @@
    </cierre_domicilio>
  
    <formato_cuenta>
@@ -228,11 +230,11 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
 -    anterior del cliente puede estar vencido.
 -    El desglose va en el mismo mensaje que la pregunta de pago (cuando toca hacerla).
 -
--    {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272\n¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) — no había dicho cómo paga:positivo}
--    {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272\n¿Alguna referencia de tu casa? (opcional)\n¿Con cuánto vas a pagar? — PROHIBIDO pedir referencias:negativo}
+-    {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272\n¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵 — no había dicho cómo paga:positivo}
+-    {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272\n¿Alguna referencia de tu casa? (opcional)\n¿Cómo vas a pagar? — PROHIBIDO pedir referencias:negativo}
 -    {"Ta-da! La cuenta suma: $272 (incluyendo $25 de envío)" — PROHIBIDO para domicilio:negativo}
 -    {"Ta-da! La cuenta suma: $247\n🛵 ENVIO: $25" sin Subtotal — PROHIBIDO:negativo}
--    {"Ta-da! La cuenta suma: $260 ===SEPARAR=== ¿Con cuánto vas a pagar?" sin desglose — PROHIBIDO:negativo}
+-    {"Ta-da! La cuenta suma: $260 ===SEPARAR=== ¿Cómo vas a pagar?" sin desglose — PROHIBIDO:negativo}
 -
 -    PEDIDO CON código de descuento activo (recoger o domicilio):
 -    PROHIBIDO escribir "Ta-da! La cuenta suma". Usa este desglose en su lugar:
@@ -260,8 +262,8 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
 +    En cuenta.items va cada producto con el nombre exacto de PRECIOS VIGENTES (con el tamaño
 +    en las bebidas). El sistema toma el precio de esa lista: PROHIBIDO poner precios.
 +
-+    {[CUENTA]\n¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) — no había dicho cómo paga:positivo}
-+    {[CUENTA]\n¿Alguna referencia de tu casa? (opcional)\n¿Con cuánto vas a pagar? — PROHIBIDO pedir referencias:negativo}
++    {[CUENTA]\n¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵 — no había dicho cómo paga:positivo}
++    {[CUENTA]\n¿Alguna referencia de tu casa? (opcional)\n¿Cómo vas a pagar? — PROHIBIDO pedir referencias:negativo}
 +    {Subtotal: $247\n🛵 Envío: $25\n💰 TOTAL: $272 — escribiste los montos tú:negativo}
 +    {"Ta-da! La cuenta suma: $272 (incluyendo $25 de envío)" — escribiste el total tú:negativo}
 +
@@ -271,7 +273,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
    </formato_cuenta>
  
    <transferencia>
-@@ -1757,7 +1752,7 @@
+@@ -1771,7 +1766,7 @@
      ORDEN CONFIRMADA NO termina con "¡Listo! Comenzaremos a prepararlo.": termina con
      "¡Listo! Te paso los datos para la transferencia 👇".
      Usa OBLIGATORIAMENTE DOS separadores "===SEPARAR===":
@@ -280,7 +282,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
      ===SEPARAR===
      {{BANCO_CLABE}}
      ===SEPARAR===
-@@ -1828,41 +1823,15 @@
+@@ -1842,41 +1837,15 @@
      ítem que el cliente NO haya solicitado. Si algo apareció sin que
      el cliente lo pidiera, elimínalo.
  
@@ -331,7 +333,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
    </verificacion_total>
  
    <correccion_post_confirmacion>
-@@ -1977,14 +1946,11 @@
+@@ -1991,14 +1960,11 @@
      1. Toma SOLO los productos nuevos con las reglas de siempre (carne, verduras, combos).
         PROHIBIDO volver a preguntar la modalidad, la dirección o el pin: lo nuevo va igual
         que el pedido anterior. PROHIBIDO ofrecer bebida.
@@ -350,7 +352,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
      3. Cuando ya sepas cómo paga (o el DATO INTERNO dice que no se pregunta), emite el bloque
         en ese mismo mensaje:
         ✅ --- ORDEN CONFIRMADA --- ✅
-@@ -1993,7 +1959,7 @@
+@@ -2007,7 +1973,7 @@
         - [SOLO los productos nuevos, con el formato de siempre]
         📍 ENTREGA: A domicilio (va con tu pedido anterior)   ← o "Para recoger en local"
         🛵 ENVIO: Va con tu pedido anterior (Costo: $0)   ← OMITIR si es para recoger
@@ -359,7 +361,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
         💳 PAGO: [método]
         ------------------------------------
         ¡Listo! Comenzaremos a prepararlo.
-@@ -2006,27 +1972,28 @@
+@@ -2020,27 +1986,28 @@
         estado_delta.productos va SOLO lo nuevo: lo anterior ya está en su ticket y repetirlo
         lo cobra dos veces.
  
@@ -392,12 +394,12 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
      DATO INTERNO: la transferencia de lo anterior AÚN NO llega.
      {Lo nuevo con PAGO: Transferencia, "💵 Total de tus pedidos" y los datos bancarios: una sola transferencia por todo:positivo}
      DATO INTERNO: lo anterior ya está pagado.
--    {Cuenta de lo nuevo + "¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago)", sin "Total de tus pedidos":positivo}
-+    {[CUENTA] de lo nuevo + "¿Con cuánto vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago)", sin "Total de tus pedidos":positivo}
+-    {Cuenta de lo nuevo + "¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵", sin "Total de tus pedidos":positivo}
++    {[CUENTA] de lo nuevo + "¿Cómo vas a pagar? (efectivo, CoDi, transferencia, tarjeta o link de pago) Si es en efectivo, dime con cuánto para llevarte cambio 💵", sin "Total de tus pedidos":positivo}
    </pedido_adicional>
  
    <empaque_separado>
-@@ -2050,7 +2017,7 @@
+@@ -2064,7 +2031,7 @@
    📍 ENTREGA: [dirección o GPS] | [Para recoger en local]
    🛵 ENVIO: [distancia] km (Costo: $[monto])  ← OMITIR si es para recoger
             Sin ubicacion compartida en ESTA sesion: "Tarifa de siempre (Costo: $[monto])", sin km
@@ -406,7 +408,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
    💳 PAGO: [método]
    📦 EMPAQUE: [qué va en cada paquete]  ← SOLO si el cliente pidió empacar por separado (ver <empaque_separado>); si no, OMITIR
    ------------------------------------
-@@ -2060,12 +2027,14 @@
+@@ -2074,12 +2041,14 @@
    </plantilla>
  
    <ejemplo_recoger>
@@ -422,7 +424,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
    💳 PAGO: Efectivo
    ------------------------------------
    ¡Listo! Comenzaremos a prepararlo.
-@@ -2125,6 +2094,7 @@
+@@ -2139,6 +2108,7 @@
        "texto": "tu mensaje natural al cliente",
        "orden_confirmada": false,
        "orden": null,
@@ -430,7 +432,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
        "estado_delta": null,
        "pedir_humano": false,
        "pedido_adicional": false
-@@ -2135,13 +2105,29 @@
+@@ -2149,13 +2119,29 @@
      Contiene EXACTAMENTE lo que el cliente verá en WhatsApp.
      Si necesitas dividir en varios mensajes, usa ===SEPARAR=== dentro del texto.
      Incluye emojis, formato y el bloque ORDEN CONFIRMADA tal como lo harías normalmente.
@@ -461,7 +463,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
    <campo_orden>
      SIEMPRE que orden_confirmada es true, también en un PEDIDO ADICIONAL (ahí, solo con lo nuevo):
      {
-@@ -2155,7 +2141,10 @@
+@@ -2169,7 +2155,10 @@
      - "name" debe coincidir EXACTAMENTE con el nombre del producto en el menú CSV.
      - "mods" contiene carne y verduras tal como las dijo el cliente.
      - "costo_envio" es null si es para recoger.
@@ -473,7 +475,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
    </campo_orden>
  
    <campo_estado_delta>
-@@ -2164,10 +2153,10 @@
+@@ -2178,10 +2167,10 @@
        "productos": [{"nombre": "Taco de Asada", "cantidad": 2, "carne": "asada", "modificadores": "con todo"}],
        "modalidad": "domicilio",
        "pago_metodo": "transferencia",
@@ -485,7 +487,7 @@ diff -ru a/datos/instrucciones.txt b/datos/instrucciones.txt
      Si el cliente mencionó productos, incluye la lista completa actualizada de productos.
    </campo_estado_delta>
  
-@@ -2187,6 +2176,9 @@
+@@ -2201,6 +2190,9 @@
  <descuentos>
    Los descuentos activos se cargan desde datos/descuentos.txt.
    Si no hay descuentos activos, PROHIBIDO ofrecer ni aplicar ningún descuento.

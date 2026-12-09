@@ -2,19 +2,27 @@
  * payment_links.js — Generación de links de pago para Tacos Aragón.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * PASARELA ACTIVA — cambiar aquí o via variable de entorno PASARELA_PAGO
- *   'mercadopago' → Mercado Pago (Preference API)
- *   'stripe'      → Stripe (Checkout Session)
+ * PASARELA ACTIVA — variable de entorno PASARELA_PAGO (docker-compose.yml)
+ *   'stripe'      → Stripe (Checkout Session que arma tacos-api)
+ *   'mercadopago' → Mercado Pago (Preference API), la de antes
  *   'none'        → Desactivado (no genera links)
  * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * Stripe (Antonio, 9-dic-2026: "los link de pago que manda el bot cambialos por
+ * stripe"): la liga la arma tacos-api (POST /api/cobros/stripe/liga,
+ * services/liga_stripe_bot.js), que tiene las llaves de Stripe; el bot no las
+ * guarda. Es la página de pago de Stripe por el total del ticket, vence a los
+ * 30 min y lleva la referencia del ticket (TA-<ticket>). Como con Mercado
+ * Pago, el ticket ya está en la cocina cuando se manda: la liga no decide nada.
  */
 
 const fs   = require('fs');
 const path = require('path');
 
-const PASARELA_ACTIVA = process.env.PASARELA_PAGO || 'none'; // ← CAMBIAR AQUÍ
+const PASARELA_ACTIVA = process.env.PASARELA_PAGO || 'none';
 
 const RUTA_DATOS = path.join(__dirname, '..', 'datos');
+const TIEMPO_API_MS = 15_000;
 
 function leerArchivo(nombre) {
     try { return fs.readFileSync(path.join(RUTA_DATOS, nombre), 'utf8').trim(); } catch(e) { return ''; }
@@ -22,7 +30,6 @@ function leerArchivo(nombre) {
 
 // Credenciales — env var tiene prioridad sobre archivo en datos/
 const MP_ACCESS_TOKEN  = process.env.MP_ACCESS_TOKEN  || leerArchivo('mp_access_token.txt');
-const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || leerArchivo('stripe_secret_key.txt');
 
 /**
  * Genera un link de pago por el monto exacto del ticket.
@@ -65,26 +72,44 @@ async function generarLinkMP(total, descripcion, referencia) {
     return resp.init_point; // URL de pago en producción
 }
 
-// ── Stripe ────────────────────────────────────────────────────────────────────
-async function generarLinkStripe(total, descripcion, referencia) {
-    if (!STRIPE_SECRET_KEY) throw new Error('STRIPE_SECRET_KEY no configurado');
-    const stripe  = require('stripe')(STRIPE_SECRET_KEY);
-    const session = await stripe.checkout.sessions.create({
-        payment_method_types: ['card'],
-        line_items: [{
-            price_data: {
-                currency:     'mxn',
-                product_data: { name: descripcion },
-                unit_amount:  Math.round(Number(total) * 100), // Stripe usa centavos
-            },
-            quantity: 1,
-        }],
-        mode:        'payment',
-        metadata:    { referencia },
-        success_url: `https://wa.me/${process.env.WHATSAPP_NEGOCIO || ''}`,
-        cancel_url:  `https://wa.me/${process.env.WHATSAPP_NEGOCIO || ''}`,
-    });
-    return session.url;
+// ── Stripe (por tacos-api) ────────────────────────────────────────────────────
+
+/**
+ * El cliente de POST /api/cobros/stripe/liga. Truena con el motivo si tacos-api
+ * no da la liga: quien llama avisa al admin, como con Mercado Pago.
+ */
+function crearLigaStripe({ apiUrl, token, fetch: f = (...a) => fetch(...a) }) {
+    return async function liga(total, descripcion, referencia) {
+        if (!token) throw new Error('TACOS_API_TOKEN no configurado');
+        let r;
+        try {
+            r = await f(new URL('/api/cobros/stripe/liga', apiUrl), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-api-token': token },
+                body: JSON.stringify({ recibo: String(referencia), monto: Number(total), descripcion }),
+                signal: AbortSignal.timeout(TIEMPO_API_MS),
+            });
+        } catch (e) {
+            throw new Error(`tacos-api no contestó: ${e.message}`);
+        }
+        const d = await r.json().catch(() => null);
+        // Solo una liga de Stripe: el bot nunca le manda al cliente otra cosa.
+        if (!r.ok || typeof d?.url !== 'string' || !d.url.startsWith('https://')) {
+            throw new Error(`tacos-api ${r.status}: ${d?.error || 'sin liga'}`);
+        }
+        return d.url;
+    };
 }
 
-module.exports = { generarLinkDePago, PASARELA_ACTIVA };
+let _ligaStripe = null;
+function generarLinkStripe(total, descripcion, referencia) {
+    if (!_ligaStripe) {
+        _ligaStripe = crearLigaStripe({
+            apiUrl: process.env.TACOS_API_URL || 'http://tacos-api:3001',
+            token: process.env.TACOS_API_TOKEN || '',
+        });
+    }
+    return _ligaStripe(total, descripcion, referencia);
+}
+
+module.exports = { generarLinkDePago, crearLigaStripe, PASARELA_ACTIVA };

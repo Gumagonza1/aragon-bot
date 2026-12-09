@@ -38,7 +38,9 @@ services:
       - CHROME_PATH=/usr/bin/chromium
       - SESSION_DIR=/data/session
       - WA_HEALTH_PORT=3003
-      - PASARELA_PAGO=mercadopago
+      # Link de pago del bot: Stripe, armado por tacos-api (Antonio 9-dic-2026).
+      # Volver a Mercado Pago: PASARELA_PAGO=mercadopago en .env y recrear.
+      - PASARELA_PAGO=${PASARELA_PAGO:-stripe}
       - MP_ACCESS_TOKEN=${MP_ACCESS_TOKEN}
       - TACOS_API_URL=http://tacos-api:3001
       - TACOS_API_TOKEN=${TACOS_API_TOKEN}

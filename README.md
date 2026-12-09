@@ -147,6 +147,7 @@ Si la IA falla del todo, el cliente no recibe ningún mensaje de error. El chat 
 - La conversación se queda con el modelo que contestó, para no volver a esperar al principal en cada mensaje ([src/bot/cadena_modelos.js](src/bot/cadena_modelos.js)).
 - Si toda la cadena falla, hay un reintento 5 s después ([src/bot/reintento_ia.js](src/bot/reintento_ia.js)).
 - No se mandan `temperature`, `topP`, `topK` ni `thinkingBudget`: Google los retiró y los modelos nuevos los rechazan ([src/utilidades/config_gemini.js](src/utilidades/config_gemini.js)).
+- El modelo principal toma las instrucciones de una caché explícita de Gemini: se suben una vez y cada llamada manda el nombre de la caché más lo que cambia, así que esos tokens se cobran a la décima parte. Se crea con la primera llamada, se renueva mientras haya clientes y vence sola una hora después del último. Si falla, la llamada sale con las instrucciones completas ([src/bot/cache_explicita.js](src/bot/cache_explicita.js)). `GEMINI_CACHE_EXPLICITA=no` la apaga.
 - El prompt de sistema vive en `datos/instrucciones.txt` y se carga en cada arranque. [src/bot/skills.js](src/bot/skills.js) agrega solo las secciones que tocan según la etapa de la plática.
 
 ## Del pedido al ticket de Loyverse
@@ -329,6 +330,7 @@ La plantilla completa está en [.env.example](.env.example). Las principales:
 | `NUMEROS_TEST` | Números o LIDs que pueden usar el bot fuera de horario |
 | `GEMINI_KEY` | Llave de Google Gemini |
 | `GEMINI_MODEL`, `GEMINI_MODELOS_RESPALDO` | Modelo principal y lista ordenada de respaldos |
+| `GEMINI_CACHE_EXPLICITA` | `no` apaga la caché explícita de las instrucciones (va prendida) |
 | `LOYVERSE_TOKEN` | Token de la API de Loyverse |
 | `TACOS_API_URL`, `TACOS_API_TOKEN` | tacos-api: cobro CoDi con pey, cocina, entregas, facturación |
 | `GMAPS_RUTAS_KEY` | Google Routes API para cobrar el envío por km de ruta |

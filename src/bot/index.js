@@ -30,6 +30,7 @@ const { crearVigilante, FALLOS_PARA_RENDIRSE } = require('./vigilante_chrome');
 const { descargarMediaConReintentos, MEDIA_MAX_INTENTOS } = require('./descargar_media');
 const { crearLlamadaConRespaldos, leerListaModelos } = require('./cadena_modelos');
 const { crearDisyuntor } = require('./disyuntor_modelos');
+const cacheExplicita = require('./cache_explicita');
 const { admiteThinkingLevel, thinkingConfigPara, NIVEL_RAZONAMIENTO } = require('../utilidades/config_gemini');
 const { decidirFromMeNoReconocido, WARMUP_POST_ARRANQUE_S } = require('./deteccion_pausa');
 const ubicacionGuardada = require('./ubicacion_guardada');
@@ -588,7 +589,9 @@ function buildSchemaAndConfig() {
     };
 }
 
-// Instrucciones completas como system instruction (caché de Gemini)
+// Instrucciones completas como system instruction. El modelo principal las toma
+// de la caché explícita (ver cacheInstrucciones, abajo); los respaldos las reciben
+// en cada llamada.
 const SYSTEM_INSTRUCTION =
     'Responde SIEMPRE en JSON con la estructura {texto, orden_confirmada, orden, cuenta, estado_delta, pedir_humano, pedido_adicional}.\n\n' +
     instrucciones +
@@ -597,6 +600,17 @@ const SYSTEM_INSTRUCTION =
     // la ORDEN CONFIRMADA (ver pedido_escrito.js).
     cuentaEscrita.INSTRUCCION +
     pedidoEscrito.INSTRUCCION;
+
+// Caché explícita de esas instrucciones para el modelo principal: se suben una
+// vez a Google y cada llamada manda solo su nombre (cache_explicita.js). Si la
+// caché falla, la llamada sale con las instrucciones completas, como antes.
+const cacheInstrucciones = cacheExplicita.crearCacheExplicita({
+    cliente: () => ai,
+    modelo: MODEL_PRINCIPAL,
+    instruccion: SYSTEM_INSTRUCTION,
+    activa: cacheExplicita.leerActiva(process.env.GEMINI_CACHE_EXPLICITA),
+    avisar: (mensaje) => { notificarAdmin(mensaje).catch(() => {}); },
+});
 
 // Función helper que reemplaza a model.generateContent() — pasa modelo y config por llamada (SDK nuevo)
 async function llamarModelo(contenido, modelo = MODEL_PRINCIPAL) {
@@ -613,14 +627,13 @@ async function llamarModelo(contenido, modelo = MODEL_PRINCIPAL) {
     // respaldo también lo lleva: sin él piensa a su gusto y tarda 8-17 s en vez de 2.
     const { thinkingConfig, ...configSinThinking } = generationConfig;
     const configFinal = admiteThinkingLevel(modelo) ? generationConfig : configSinThinking;
-    return ai.models.generateContent({
+    const pedir = (nombreCache) => ai.models.generateContent({
         model: modelo,
         contents,
-        config: {
-            ...configFinal,
-            systemInstruction: SYSTEM_INSTRUCTION,
-        },
+        config: cacheExplicita.configDeLlamada(configFinal, SYSTEM_INSTRUCTION, nombreCache),
     });
+    // La caché es de un solo modelo: los respaldos mandan las instrucciones completas.
+    return modelo === MODEL_PRINCIPAL ? cacheInstrucciones.conCache(pedir) : pedir(null);
 }
 
 // Le pregunta a la IA con el principal y luego los respaldos: la lista del .env en su
@@ -3337,6 +3350,9 @@ process.on('SIGTERM', () => { guardarDescuentos(); process.exit(0); });
     ai = new GoogleGenAI({ apiKey: API_KEY });
     buildSchemaAndConfig();
     console.log(`🧠 SDK @google/genai cargado. Modelo principal: ${MODEL_PRINCIPAL}`);
+    console.log(cacheInstrucciones.estado().activa
+        ? '🧊 Caché explícita de instrucciones: se crea con la primera llamada del principal'
+        : '🧊 Caché explícita de instrucciones: apagada (GEMINI_CACHE_EXPLICITA)');
     console.log(MODELOS_RESPALDO.length
         ? `🧠 Respaldos en orden: ${MODELOS_RESPALDO.join(' → ')}`
         : `🧠 Respaldos: ${MODEL_FALLBACK} (timeout) y ${MODEL_FALLBACK_503} (503)`);

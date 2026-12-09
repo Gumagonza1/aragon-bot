@@ -287,6 +287,7 @@ module.exports = {
     ordenEnLista,
     leerListaModelos,
     esFallaPasajera,
+    conTimeout,
     TIMEOUT_PRINCIPAL_MS,
     TIMEOUT_RESPALDO_MS,
     TIMEOUT_TERCERO_MS,

@@ -23,6 +23,10 @@ services:
       # Respaldos en orden, separados por coma. Si está, manda sobre los dos de
       # arriba en el chat (cadena_modelos.js). Vacío = la cadena vieja de tres.
       - GEMINI_MODELOS_RESPALDO=${GEMINI_MODELOS_RESPALDO}
+      # Caché explícita de las instrucciones para el modelo principal
+      # (cache_explicita.js). Va prendida; "no" la apaga y cada llamada vuelve a
+      # mandar las instrucciones completas.
+      - GEMINI_CACHE_EXPLICITA=${GEMINI_CACHE_EXPLICITA:-}
       - NUMEROS_TEST=${NUMEROS_TEST}
       - LOYVERSE_TOKEN=${LOYVERSE_TOKEN}
       - BANCO_CLABE=${BANCO_CLABE}

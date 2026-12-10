@@ -43,7 +43,7 @@ Bot de pedidos por WhatsApp de **Tacos Aragón**, una taquería de Culiacán, Si
 
 ## Qué hace
 
-- **Toma pedidos en lenguaje natural**: texto, notas de voz, fotos y carritos del catálogo de WhatsApp. Junta los mensajes que el cliente manda seguidos (15 s) y contesta una sola vez.
+- **Toma pedidos en lenguaje natural**: texto, notas de voz, fotos y carritos del catálogo de WhatsApp. Junta los mensajes que el cliente manda en los 15 s desde el primero y contesta una sola vez.
 - **Arma la cuenta en código**, no en el modelo: subtotal, envío, descuento y total salen de Node, y la IA solo los redacta.
 - **Cobra el envío por kilómetros de ruta** con Google Routes API, en zonas de $20 a $50 hasta 6 km.
 - **Registra la orden en Loyverse** con producto, variante, modificadores, cliente, tipo de pago y artículo de envío, con los precios vigentes de Loyverse.
@@ -117,7 +117,7 @@ Mensaje entrante
   ▼
 👀 reacción · extrae medios, ubicación GPS, cita y carrito del catálogo
   ▼
-turno de 15 s (junta los mensajes seguidos del cliente)
+turno de 15 s desde el primer mensaje (junta lo que el cliente mande en ese rato)
   ▼
 anti-inyección (modelo auxiliar) · contexto: prompt, perfil, estado del pedido,
 skills de la etapa, descuentos, envío ya calculado, historial

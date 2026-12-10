@@ -1,7 +1,7 @@
 'use strict';
 // ─── EL CLIENTE ESCRIBE MIENTRAS EL BOT PIENSA ───────────────────────────────
 //
-// Los mensajes de un cliente se juntan TIEMPO_ESPERA (15 s) y luego van a la
+// Los mensajes de un cliente se juntan 15 s (ventana_mensajes.js) y luego van a la
 // IA, que tarda unos segundos más. Si en esos segundos el cliente escribía otra
 // vez, el bot contestaba los dos por separado: la primera respuesta ya no sabía
 // lo nuevo. En sep–oct 2026 pasó en 5 de 100 pláticas: la misma pregunta dos

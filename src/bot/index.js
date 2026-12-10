@@ -58,6 +58,7 @@ const { crearAvisoLlamadaPerdida } = require('./llamada_perdida');
 const { crearEscuchaLlamadas } = require('./escucha_llamadas');
 const cita           = require('./cita');
 const turnoEnCurso   = require('./turno_en_curso');
+const { crearVentana } = require('./ventana_mensajes');
 const pinSesion      = require('./pin_sesion');
 const limpiezaSalida = require('./limpieza_salida');
 const transferenciaSinPedido = require('./transferencia_sin_pedido');
@@ -126,7 +127,8 @@ const NUMEROS_TEST = new Set(NUMEROS_TEST_RAW.flatMap(n => [`${n}@c.us`, `${n}@l
 
 console.log(`👮 Administradores: ${NUMERO_ADMIN_RAW.join(', ')} (${NUMERO_ADMIN_RAW.length} total)`);
 
-const TIEMPO_ESPERA = 15000;
+// Los mensajes de un cliente se juntan 15 s desde el primero (ventana_mensajes.js).
+const ventanaMensajes = crearVentana();
 // Lo que se le espera a cada modelo de la IA vive en cadena_modelos.js.
 
 // 🕐 ZONA HORARIA: GMT-7 (Culiacán/Hermosillo) — forzada en todo el bot
@@ -1836,6 +1838,8 @@ const escuchaLlamadas = crearEscuchaLlamadas({
 });
 
 client.on('message_create', async msg => {
+    // La ventana de 15 s cuenta desde aquí, antes de bajar fotos o audios.
+    const llegada = Date.now();
     // 🩹 PARCHE @lid: para chats @lid, WhatsApp Web actual serializa el id del mensaje
     // sin la propiedad "_serialized" que whatsapp-web.js espera (llega como "$1" en su lugar).
     // Sin esto, cualquier método de la librería que dependa de _serialized falla en silencio
@@ -2028,6 +2032,7 @@ client.on('message_create', async msg => {
     try { await msg.react('👀'); } catch (e) { console.error('⚠️ react 👀 falló:', e.message); }
 
     if (temporizadores[chatId]) clearTimeout(temporizadores[chatId]);
+    const fichaVentana = ventanaMensajes.llego(chatId, llegada);
     if (!buzon[chatId]) buzon[chatId] = { texto: "", info: "", nombre: "Cliente", imagen: null };
     if (turnosConIA.llegoOtro(chatId)) {
         console.log(`✋ [${chatId}] escribió mientras la IA pensaba: se contesta todo junto`);
@@ -2330,7 +2335,8 @@ client.on('message_create', async msg => {
         buzon[chatId].nombre = contacto.name || contacto.pushname || "Cliente";
     } catch (e) {}
 
-    console.log(`⏳ ${buzon[chatId].nombre}...`);
+    ventanaMensajes.listo(chatId, fichaVentana);
+    console.log(`⏳ ${buzon[chatId].nombre}... va a la IA en ${Math.ceil(ventanaMensajes.falta(chatId, Date.now()) / 1000)} s`);
 
     // 🔍 Lanzar clasificador de inyección YA, en paralelo al buffer de 15s.
     // Para cuando el buffer expire (~15s), la respuesta del clasificador (~1-2s) ya está lista.
@@ -2346,7 +2352,13 @@ client.on('message_create', async msg => {
         delete promesasInyeccion[chatId];
     }
 
-    temporizadores[chatId] = setTimeout(async () => {
+    // Un solo temporizador por chat: el del último mensaje que quedó listo.
+    if (temporizadores[chatId]) clearTimeout(temporizadores[chatId]);
+    const alVencer = async () => {
+        // Otro mensaje de este chat se sigue preparando (foto, audio): se le espera.
+        const espera = ventanaMensajes.falta(chatId, Date.now());
+        if (espera > 0) { temporizadores[chatId] = setTimeout(alVencer, espera); return; }
+        ventanaMensajes.solto(chatId);
         if (!buzon[chatId]) return;
 
         // El chat pudo pausarse durante los ~15s del buffer (p.ej. un humano tomó la
@@ -3324,7 +3336,8 @@ client.on('message_create', async msg => {
         } finally {
             turnosConIA.terminar(chatId, turno);
         }
-    }, TIEMPO_ESPERA);
+    };
+    temporizadores[chatId] = setTimeout(alVencer, ventanaMensajes.falta(chatId, Date.now()));
 });
 
 // 🔌 RECONEXIÓN: Si WhatsApp se desconecta silenciosamente, PM2 reinicia

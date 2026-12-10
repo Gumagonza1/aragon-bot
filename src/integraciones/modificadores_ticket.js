@@ -173,6 +173,26 @@ function verdurasSin(grupo, textoNorm) {
     return halladas.sort((a, b) => a.i - b.i).map(({ key, val }) => ({ key, val }));
 }
 
+// 🥩 LA CARNE QUE YA DICE EL NOMBRE
+//
+// "Taco de asada", "Porción de tripa", "Quesadilla harina asada": la carne ya
+// es el producto y en Loyverse no tienen grupo de carne (lo tienen los
+// revueltos, la "Planchada de harina", la "Orden" y la "Papa Rellena"). El
+// grupo se buscaba en todo el renglón, nombre incluido, así que salía la
+// opción "asada" y se rechazaba en cada ticket que los traía (así se vio en
+// los registros del 9-dic-2026). A estos productos ya no se les busca carne
+// (Antonio 10-dic-2026).
+
+/** La carne del grupo que nombra el producto ("taco de asada" → "asada"), o null. */
+function carneDelNombre(grupo, prodNorm) {
+    if (!grupo || !prodNorm) return null;
+    return Object.keys(grupo).find(key => {
+        if (key.startsWith('_')) return false;
+        const palabra = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`\\b${palabra}\\b`).test(prodNorm);
+    }) || null;
+}
+
 /** El texto sin lo que el cliente pidió quitar ("sin frijol", "sin cebolla curtida"). */
 function sinLoNegado(textoNorm) {
     return String(textoNorm || '').replace(/\bsin\s+[^,()]*?(?=,|\(|\)|\sy\s|$)/g, ' ');
@@ -225,7 +245,10 @@ function obtenerModificadoresLoyverse(textoCompleto, nombreProducto, mods) {
     const esRevuelto = prodNorm.includes('revuelt');
     const grupoCarneNombre = esOrden ? 'carne_orden' : esCombo ? 'carne_simple' : 'carnes';
     console.log(`    🔬 [carne → ${grupoCarneNombre}${esRevuelto ? ' (multi)' : ''}]`);
-    if (esRevuelto) {
+    const yaTraeCarne = esRevuelto ? null : carneDelNombre(mods[grupoCarneNombre], prodNorm);
+    if (yaTraeCarne) {
+        console.log(`    ℹ️  ${grupoCarneNombre}: el producto ya trae "${yaTraeCarne}" en el nombre`);
+    } else if (esRevuelto) {
         // Productos revueltos: capturar TODAS las carnes mencionadas
         const matchesCarnes = buscarTodosEnGrupo(mods[grupoCarneNombre], t, 'option_id');
         if (matchesCarnes.length > 0) {
@@ -345,4 +368,5 @@ function resolverLineNote(verduras, yaEnModifier) {
 module.exports = {
     filtrarModificadoresValidos, extraerInstruccionesCustom, buscarEnGrupo, buscarTodosEnGrupo,
     obtenerModificadoresLoyverse, extraerVerduras, resolverLineNote, verdurasSin, sinLoNegado,
+    carneDelNombre,
 };

@@ -30,39 +30,39 @@ const MODS = {
     extras: { frijol: op('extra', 'frijol'), 'jugo de tomate': op('extra', 'jugo'), 'cebolla curtida': op('extra', 'curtida') },
     postres: { chocoflan: op('postre', 'choco') },
 };
-const opciones = (texto, producto = 'Taco de asada') =>
+const opciones = (texto, producto = 'Planchada de harina') =>
     m.obtenerModificadoresLoyverse(texto, producto, MODS).modifiers.map(x => x.modifier_option_id).sort();
 
 test('"sin frijol, sin picante": van los dos, no solo el de mejor puntaje', () => {
-    assert.deepStrictEqual(opciones('taco de asada (asada, sin frijol, sin picante)'),
+    assert.deepStrictEqual(opciones('planchada de harina (asada, sin frijol, sin picante)'),
         ['op-asada', 'op-sinfrijol', 'op-sinpicante']);
 });
 
 test('tres "sin" y "sin X y sin Y" en la misma frase', () => {
-    assert.deepStrictEqual(opciones('taco de asada (asada, sin cebolla, sin picante, sin frijol)'),
+    assert.deepStrictEqual(opciones('planchada de harina (asada, sin cebolla, sin picante, sin frijol)'),
         ['op-asada', 'op-sincebolla', 'op-sinfrijol', 'op-sinpicante']);
-    assert.deepStrictEqual(opciones('taco de asada (asada, sin cebolla y sin frijol)'),
+    assert.deepStrictEqual(opciones('planchada de harina (asada, sin cebolla y sin frijol)'),
         ['op-asada', 'op-sincebolla', 'op-sinfrijol']);
 });
 
 test('el "frijol" de "sin frijol" no es un extra de frijol', () => {
-    const r = m.obtenerModificadoresLoyverse('taco de asada (asada, sin frijol, sin picante)', 'Taco de asada', MODS);
+    const r = m.obtenerModificadoresLoyverse('planchada de harina (asada, sin frijol, sin picante)', 'Planchada de harina', MODS);
     assert.ok(!r.modifiers.some(x => x.modifier_option_id === 'op-frijol'));
     assert.ok(!r.yaEnModifier.has('frijol'));
     // …pero pedido CON frijol sí lo es
-    assert.ok(opciones('taco de asada (asada, natural, con frijol)').includes('op-frijol'));
+    assert.ok(opciones('planchada de harina (asada, natural, con frijol)').includes('op-frijol'));
 });
 
 test('"sin jugo de tomate" es una sola opción y no deja "jugo de tomate" como extra', () => {
-    assert.deepStrictEqual(opciones('taco de asada (asada, sin jugo de tomate)'), ['op-asada', 'op-sinjugo']);
-    assert.deepStrictEqual(opciones('taco de asada (asada, sin cebolla curtida)'), ['op-asada', 'op-sincebolla']);
+    assert.deepStrictEqual(opciones('planchada de harina (asada, sin jugo de tomate)'), ['op-asada', 'op-sinjugo']);
+    assert.deepStrictEqual(opciones('planchada de harina (asada, sin cebolla curtida)'), ['op-asada', 'op-sincebolla']);
 });
 
 test('con un solo "sin" todo sigue como antes: una opción del grupo', () => {
-    assert.deepStrictEqual(opciones('taco de asada (asada, sin cebolla)'), ['op-asada', 'op-sincebolla']);
-    assert.deepStrictEqual(opciones('taco de asada (asada, con todo)'), ['op-asada', 'op-todo']);
-    assert.deepStrictEqual(opciones('taco de asada (asada, con todo, sin cebolla)'), ['op-asada', 'op-sincebolla']);
-    assert.deepStrictEqual(opciones('taco de asada (asada, naturales)'), ['op-asada', 'op-natural']);
+    assert.deepStrictEqual(opciones('planchada de harina (asada, sin cebolla)'), ['op-asada', 'op-sincebolla']);
+    assert.deepStrictEqual(opciones('planchada de harina (asada, con todo)'), ['op-asada', 'op-todo']);
+    assert.deepStrictEqual(opciones('planchada de harina (asada, con todo, sin cebolla)'), ['op-asada', 'op-sincebolla']);
+    assert.deepStrictEqual(opciones('planchada de harina (asada, naturales)'), ['op-asada', 'op-natural']);
 });
 
 test('"sin verdura" es natural, no un ingrediente menos', () => {
@@ -115,4 +115,38 @@ test('lo que no tiene modificador (sin asiento, sin queso) va a la nota del reng
     assert.strictEqual(m.resolverLineNote('sin picante y sin queso', ya), 'sin queso');
     assert.strictEqual(m.resolverLineNote('sin queso y sin asiento', ya), 'sin queso, sin asiento');
     assert.strictEqual(m.resolverLineNote('sin picante', ya), null);
+});
+
+// 🥩 La carne que ya dice el nombre (Antonio 10-dic-2026)
+
+test('"Taco de asada" ya trae la carne: no se le busca modificador de carne', () => {
+    assert.deepStrictEqual(opciones('taco de asada (con todo)', 'Taco de asada'), ['op-todo']);
+    assert.deepStrictEqual(opciones('taco de asada (sin frijol, sin picante)', 'Taco de asada'),
+        ['op-sinfrijol', 'op-sinpicante']);
+    // Aunque el renglón repita la carne entre paréntesis.
+    assert.deepStrictEqual(opciones('quesadilla harina asada (asada, con todo)', 'Quesadilla harina asada'), ['op-todo']);
+});
+
+test('una porción con la carne en el nombre tampoco lleva la carne de las órdenes', () => {
+    assert.deepStrictEqual(opciones('porcion de asada (con todo)', 'Porción de asada'), ['op-todo']);
+    // La "Orden" no la trae en el nombre: esa sí.
+    const orden = m.obtenerModificadoresLoyverse('orden (asada, con todo)', 'Orden', MODS).modifiers;
+    assert.ok(orden.some(x => x.modifier_id === 'mod-carneorden' && x.modifier_option_id === 'op-asada'));
+});
+
+test('los productos sin carne en el nombre la siguen llevando', () => {
+    assert.deepStrictEqual(opciones('planchada de harina (adobada, con todo)'), ['op-adobada', 'op-todo']);
+    // Revuelto: todas las carnes que diga.
+    assert.deepStrictEqual(opciones('taco revuelto (asada y adobada, con todo)', 'Taco revuelto'),
+        ['op-adobada', 'op-asada', 'op-todo']);
+});
+
+test('carneDelNombre: palabra completa del nombre, o nada', () => {
+    assert.strictEqual(m.carneDelNombre(MODS.carnes, 'quesadilla harina asada'), 'asada');
+    assert.strictEqual(m.carneDelNombre(MODS.carnes, 'taco de adobada'), 'adobada');
+    assert.strictEqual(m.carneDelNombre(MODS.carnes, 'planchada de harina'), null);
+    assert.strictEqual(m.carneDelNombre(MODS.carnes, 'taco revuelto'), null);
+    assert.strictEqual(m.carneDelNombre(MODS.carnes, 'asadas'), null);
+    assert.strictEqual(m.carneDelNombre(undefined, 'taco de asada'), null);
+    assert.strictEqual(m.carneDelNombre(MODS.carnes, ''), null);
 });

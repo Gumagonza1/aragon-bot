@@ -26,8 +26,11 @@
  * cada respaldo en el orden de la lista, 30 s a cada uno. El 7-dic-2026 3.8-flash,
  * hydrogen y carbon pasaron el día saturados, mientras gemini-3.1-flash-lite
  * contestaba todo en 2-3 s a una quinta parte del costo. Antonio decidió:
- * 3.8-flash → 3.1-flash-lite → hydrogen → carbon. Los caros solo entran si fallan
- * los dos baratos.
+ * 3.8-flash → 3.1-flash-lite → hydrogen → carbon. El 9-dic-2026 pasó hydrogen
+ * antes que el lite: 3.8-flash → hydrogen → 3.1-flash-lite → carbon. Hydrogen no
+ * acepta la caché explícita (ningún Gemini 4), pero Google cobra con 95 % de
+ * descuento la parte que se repite entre llamadas (caché implícita). Carbon, el
+ * más caro, sigue al final.
  *
  * Carrera escalonada (con lista, 8-dic-2026, Antonio). Esperar 30 s a un modelo
  * colgado y luego soltarlo tiraba su respuesta: el 8-dic Google contestaba a los
@@ -38,7 +41,7 @@
  * otros 12 s, para que un modelo caro no entre mientras uno barato todavía puede
  * contestar. Peor caso con los cuatro colgados: 84 s en vez de 120.
  * Con la conversación fija la carrera empieza en su modelo y sigue el orden de la
- * lista (principal, lite, hydrogen, carbon) sin él: así los caros siguen entrando
+ * lista (principal, hydrogen, lite, carbon) sin él: así los caros siguen entrando
  * al final. Si el principal sigue caído, el disyuntor (disyuntor_modelos.js) lo salta.
  */
 

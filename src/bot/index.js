@@ -440,7 +440,7 @@ const MODEL_FALLBACK = process.env.GEMINI_MODEL_FALLBACK || 'gemini-4-hydrogen';
 const MODEL_FALLBACK_503 = process.env.GEMINI_MODEL_FALLBACK_503 || 'gemini-4-hydrogen';
 // Respaldos en orden, separados por coma (GEMINI_MODELOS_RESPALDO). Si viene, manda
 // sobre los dos de arriba en el chat: principal y luego cada uno en su orden, 30 s a
-// cada uno. Desde el 7-dic-2026: 3.1-flash-lite, hydrogen y carbon (ver cadena_modelos.js).
+// cada uno. Desde el 9-dic-2026: hydrogen, 3.1-flash-lite y carbon (ver cadena_modelos.js).
 const MODELOS_RESPALDO = leerListaModelos(process.env.GEMINI_MODELOS_RESPALDO);
 
 // Gemini 2.5 Flash incluye partes con thought:true en la respuesta; el SDK v0.24 no las filtra.

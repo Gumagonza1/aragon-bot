@@ -140,7 +140,7 @@ Si la IA falla del todo, el cliente no recibe ningún mensaje de error. El chat 
 | Uso | Modelo | Notas |
 |---|---|---|
 | Conversación (principal) | `gemini-3.8-flash` | `GEMINI_MODEL`. Respuesta en JSON, `thinkingLevel: low`, 8192 tokens de salida |
-| Respaldos | lista en `GEMINI_MODELOS_RESPALDO` | Por ejemplo `gemini-3.1-flash-lite,gemini-4-hydrogen,gemini-4-carbon`: primero los baratos, 30 s a cada uno |
+| Respaldos | lista en `GEMINI_MODELOS_RESPALDO` | Por ejemplo `gemini-4-hydrogen,gemini-3.1-flash-lite,gemini-4-carbon`: en ese orden, 30 s a cada uno |
 | Respaldos (sin lista) | `GEMINI_MODEL_FALLBACK` / `GEMINI_MODEL_FALLBACK_503` | Uno para cuando el principal tarda y otro para cuando Google responde 503 |
 | Anti-inyección y perfiles | `gemini-3.5-flash-lite` | Clasificación rápida; si falla, el mensaje pasa |
 

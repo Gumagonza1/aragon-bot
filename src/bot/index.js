@@ -33,6 +33,7 @@ const { crearDisyuntor } = require('./disyuntor_modelos');
 const cacheExplicita = require('./cache_explicita');
 const { admiteThinkingLevel, thinkingConfigPara, NIVEL_RAZONAMIENTO } = require('../utilidades/config_gemini');
 const { decidirFromMeNoReconocido, WARMUP_POST_ARRANQUE_S } = require('./deteccion_pausa');
+const { instalarEnviosPropios } = require('./envios_propios');
 const ubicacionGuardada = require('./ubicacion_guardada');
 const { crearApiUbicaciones } = require('./api_ubicaciones');
 const { crearEnviarArchivo } = require('./enviar_archivo');
@@ -943,6 +944,9 @@ function pushMensajeBot(msg) {
     mensajesDelBot.push(msg);
     while (mensajesDelBot.length > MAX_MENSAJES_BOT) mensajesDelBot.shift();
 }
+// Todo lo que este proceso manda (IA, cola de entregas de tacos-api/página/repartidor,
+// avisos, promociones) queda anotado como del bot ANTES de salir: su eco no pausa el chat.
+instalarEnviosPropios(client, { registrarTexto: pushMensajeBot, marcarEnvio: marcarEnvioBot });
 const MENSAJE_HUMANO = "⏳ Un momento por favor, te atenderá un compañero enseguida. 👤";
 
 // Límite máximo de chars por conversación en memoria
@@ -1102,7 +1106,6 @@ const ordenesRecientes = new Map();
 const gpsCliente = {};              // memKey → {lat, lon, dist, tipo} — último GPS conocido por cliente
 
 async function notificarAdmin(mensaje) {
-    pushMensajeBot(mensaje);
     for (const admin of NUMEROS_ADMIN_WA) {
         try { await client.sendMessage(admin, mensaje); } catch (e) {}
     }
@@ -1773,7 +1776,6 @@ client.on('ready', async () => {
                             historial[memKeyCola] += `Bot: ${item.mensaje}\n`;
                             guardarMemoria(memKeyCola);
                         }
-                        pushMensajeBot(item.mensaje);
                     }
                 }
             } catch (itemErr) {
@@ -1818,7 +1820,6 @@ client.on('qr', (qr) => {
 const avisoLlamada = crearAvisoLlamadaPerdida({
     releer: (m) => client.getMessageById(m.id._serialized),
     enviar: async (chatId, texto) => {
-        pushMensajeBot(texto);
         await enviarConRetry(client, chatId, texto);
     },
     estaAbierto,
@@ -1983,7 +1984,6 @@ client.on('message_create', async msg => {
             historial[mkPrueba] += `Cliente: ${msg.body}\nBot: ${modoPruebaMod.BIENVENIDA}\n`;
             ultimaActividad[mkPrueba] = ultimoMensaje[mkPrueba] = ahoraP;
             guardarMemoria(mkPrueba);
-            pushMensajeBot(modoPruebaMod.BIENVENIDA);
             await client.sendMessage(chatId, modoPruebaMod.BIENVENIDA);
             console.log(`🧪 Modo prueba del hackatón activado para ${chatId}`);
             notificarAdmin(`🧪 Alguien activó el modo prueba del Hackatón (${chatId}). Sus pedidos NO se cocinan.`).catch(() => {});
@@ -2003,7 +2003,6 @@ client.on('message_create', async msg => {
             getMensajeCerrado._cooldown[chatId] = ahora;
             const msgCerrado = getMensajeCerrado();
             try {
-                pushMensajeBot(msgCerrado);
                 await client.sendMessage(chatId, msgCerrado);
                 await msg.react('🔒');
             } catch(e) {}
@@ -2449,7 +2448,6 @@ client.on('message_create', async msg => {
                 if (inyeccion) {
                     logInfo(`🛡️ Prompt injection detectada de ${nombreFull} (${chatId}): "${textoFull.slice(0, 100)}"`);
                     if (chat) try { await chat.clearState(); } catch (e) {}
-                    pushMensajeBot('Solo puedo ayudarte con tu pedido 🌮');
                     await client.sendMessage(chatId, 'Solo puedo ayudarte con tu pedido 🌮');
                     try {
                         await notificarAdmin(
@@ -2979,7 +2977,6 @@ client.on('message_create', async msg => {
             if ((respuestaJSON?.pedir_humano) || text.toLowerCase().includes('!humano')) {
                 const motivoHumano = respuestaJSON?.pedir_humano ? 'IA marcó pedir_humano:true' : 'cliente/IA escribió !humano';
                 setChatPausado(chatId, true, motivoHumano);
-                pushMensajeBot(MENSAJE_HUMANO);
                 await client.sendMessage(chatId, MENSAJE_HUMANO);
                 const resumenIA = await generarResumenDeEmergencia(chatId, nombreFull);
                 await notificarAdmin(`🚨 *AYUDA* 👤 ${nombreFull}\n${resumenIA}`);
@@ -3288,7 +3285,6 @@ client.on('message_create', async msg => {
             const partes = text.split(/={2,4}\s*SEPARAR\s*={2,4}/);
             for (const parte of partes) {
                 if (parte.trim()) {
-                    pushMensajeBot(parte.trim());
                     await enviarConRetry(client, chatId, parte.trim(), { linkPreview: false });
                     await new Promise(resolve => setTimeout(resolve, 800));
                 }
@@ -3301,7 +3297,6 @@ client.on('message_create', async msg => {
                 if (textoCodi) {
                     historial[memKey] += `Bot: ${textoCodi}\n`;
                     guardarMemoria(memKey);
-                    pushMensajeBot(textoCodi);
                     await enviarConRetry(client, chatId, textoCodi, { linkPreview: false });
                 }
             }

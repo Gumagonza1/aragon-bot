@@ -184,6 +184,8 @@ Prefer env vars in `.env` over plain-text files in production.
 
 Customer trigger `!humano` pauses the bot for that conversation and notifies all admins.
 
+A chat is also paused when someone types from the bot's own WhatsApp ("admin respondió manualmente"). Everything this process sends is noted as the bot's own before it goes out (`src/bot/envios_propios.js` wraps `client.sendMessage`): the AI, the `entregas_queue` that tacos-api, the web page and the driver app fill, missed-call notices, promotions, admin alerts. So none of those echoes pause the chat; only a person typing does (11-dic-2026, it had paused 15 customers in one night).
+
 ## AI Models
 
 - **Ordering bot (principal):** Gemini from `GEMINI_MODEL` (`gemini-3.8-flash` in production) via `@google/genai` (new SDK, dynamic ESM import). maxOutputTokens 8192, `thinkingLevel: 'low'`, 60s timeout. No `temperature`/`topP`/`topK`/`thinkingBudget`: Google deprecated them (Oct 2026) and new models reject them — see `src/utilidades/config_gemini.js`. System prompt in `datos/instrucciones.txt`, loaded fresh on each startup.

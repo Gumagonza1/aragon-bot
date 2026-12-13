@@ -71,6 +71,25 @@ Incoming message
 
 When a confirmed delivery order is in the session, `servicio_adicional.contexto()` already asks the delivery service how it's going every turn. `src/bot/estado_entrega.js` turns that answer into a `🛵 CÓMO VA SU PEDIDO #N: …` line of the DATO INTERNO (EN COCINA / YA VA EN LA MOTO, ANTES ENTREGA OTRO PEDIDO / EN CAMINO / EL REPARTIDOR YA LLEGÓ / YA SE ENTREGÓ), so "¿ya viene?" gets a real answer (Antonio 7-dic-2026). Without data (pickup, delivery service down, unknown state) nothing goes and the AI uses the fixed phrase. The texts must match `<regla_critica_tiempo_post_confirmacion>` in the instructions.
 
+### Transfer validation with Banxico's CEP (`src/bot/validar_transferencia.js`, Antonio 12-dic-2026)
+
+With a transfer, the order used to go to the kitchen as soon as the AI said «¡Transferencia recibida!» about a customer image. Now, when the capture (image or PDF) arrives:
+1. The code swaps the AI's «Transferencia recibida» for «Espera un momento mientras validamos tu transferencia 🙏» and the ticket does NOT go to the kitchen yet.
+2. `comprobante_datos.js` asks Gemini (principal, then the first fallback) for the tracking key, sending bank, amount and date of the receipt.
+3. `integraciones/cep_banxico.js` looks for it in Banxico's CEP (the public web form, no official API) at 1, 2 and 3 min. Two lookups per round at most (the receipt's bank and STP, which fintechs use behind the scenes). Never two requests to Banxico less than 10 s apart, even across customers. One shared session.
+4. If it shows up for at least the order's total, the customer gets «¡Transferencia recibida!» plus the time estimate and the ticket goes to the kitchen.
+5. If it doesn't show up by 3 min, the ticket goes to the kitchen anyway, but the bot does NOT say «recibida» (Antonio: "si la transferencia no aparece, no puede decir recibida"). It says «Ya estamos preparando tu pedido 🌮 Tu transferencia todavía no se refleja; en cuanto llegue te confirmamos». The admin is alerted, and the lookup continues at 6, 12, 20 and 30 min. If it shows up later: «¡Transferencia recibida!» plus a notice to the admin.
+6. What can't be validated goes like step 5, without waiting:
+   - no tracking key;
+   - Klar to Klar, which doesn't go through SPEI;
+   - a tracking key already used in another order;
+   - a smaller amount;
+   - Banxico asking for the captcha or answering something unexpected. It is never solved: lookups pause for 1 h.
+
+While a transfer is validating or unconfirmed, the DATO INTERNO tells the AI it may not say «recibida». If the AI still says it, the code swaps the phrase. State lives in the `validaciones_transferencia` table of `datos/conversaciones.db`: on startup, anything still waiting for Banxico goes to the kitchen with an alert. The tracking keys there detect a receipt that was sent twice.
+
+Gotcha: the CEP `fecha` is the day the transfer was made (Mexico City time), not its `FechaOperacion`; a Saturday transfer has Monday's operation date. Test mode (hackathon) and `CEP_VALIDAR=apagado` keep the old flow.
+
 ### Conversation memory
 
 Stored in `datos/memoria_chat.json`, keyed by the last 10 digits of the customer's phone number. Max 35,000 characters per conversation (auto-truncated). Writes are throttled to once every 5 seconds; flushed synchronously on process exit.

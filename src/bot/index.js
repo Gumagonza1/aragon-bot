@@ -42,6 +42,10 @@ const envio          = require('./envio');
 const { crearDistanciaEnvio, kmEnLineaRecta, FACTOR_SIN_RUTA } = require('./distancia_envio');
 const capturaTransf  = require('./captura_transferencia');
 const documentoAdjunto = require('./documento_adjunto');
+const validarTransf    = require('./validar_transferencia');
+const { crearValidacionesDb } = require('../datos/validaciones_transferencia_db');
+const { crearClienteCep } = require('../integraciones/cep_banxico');
+const { crearLectorComprobante } = require('./comprobante_datos');
 const cobroCodi      = require('./cobro_codi');
 const modoPruebaMod  = require('./modo_prueba');
 const modoPrueba     = modoPruebaMod.crearModoPrueba();
@@ -1133,6 +1137,50 @@ const adicional = crearServicioAdicional({
 // ⏱️ En cuánto estará el pedido, según la pantalla de cocina (ver tiempo_estimado.js).
 const tiempoEstimado = crearTiempoEstimado({ apiUrl: TACOS_API_URL, apiToken: TACOS_API_TOKEN, log: { error: logError } });
 
+// 🔎 Con la captura de la transferencia no se dice «recibida» hasta verla en el
+// CEP de Banxico (validar_transferencia.js, Antonio 12-dic-2026). CEP_VALIDAR=apagado
+// regresa al flujo de antes.
+let validacionesDb = null;
+try { validacionesDb = crearValidacionesDb(memDb.db); }
+catch (e) { logError('❌ Error abriendo la tabla de validaciones de transferencia:', e.message); }
+const LECTOR_COMPROBANTE_TIMEOUT_MS = 30000;
+const validador = validarTransf.crearValidadorTransferencias({
+    db: validacionesDb,
+    cep: crearClienteCep({ log: { error: logError } }),
+    lector: crearLectorComprobante({
+        // El principal y, si truena, el primer respaldo.
+        generar: async (contents, config) => {
+            let ultimo;
+            for (const modelo of [MODEL_PRINCIPAL, ...MODELOS_RESPALDO.slice(0, 1)]) {
+                try {
+                    const r = await conTimeout(ai.models.generateContent({
+                        model: modelo, contents, config: { ...config, thinkingConfig: thinkingConfigPara(modelo) },
+                    }), LECTOR_COMPROBANTE_TIMEOUT_MS, 'Timeout leyendo el comprobante');
+                    return r.text;
+                } catch (e) { ultimo = e; }
+            }
+            throw ultimo;
+        },
+        log: { error: logError },
+    }),
+    clabe: String(process.env.BANCO_CLABE || '').replace(/\D/g, ''),
+    activo: process.env.CEP_VALIDAR !== 'apagado' && !!TACOS_API_TOKEN,
+    enviarCliente: async (v, texto) => {
+        if (typeof historial[v.memKey] !== 'string') historial[v.memKey] = '';
+        historial[v.memKey] += `Bot: ${texto}\n`;
+        guardarMemoria(v.memKey);
+        await enviarConRetry(client, v.chatId, texto, { linkPreview: false });
+    },
+    cocinar: (receipts) => {
+        for (const r of receipts) {
+            mandarAImprimir(r).catch(err => console.error(`❌ No se pudo encolar el #${r} para imprimir:`, err.message));
+        }
+    },
+    tiempoAlPagar: (memKey) => tiempoEstimado.alPagar(memKey),
+    avisarAdmin: (texto) => notificarAdmin(texto),
+});
+let validacionesReanudadas = false;
+
 /**
  * Manda el recibo a la cola de impresión.
  *
@@ -1655,6 +1703,11 @@ const bootTimeout = setTimeout(() => {
 
 client.on('ready', async () => {
     _waReady = true;
+    // 🔎 Lo que esperaba a Banxico cuando se apagó el bot va a la cocina (validar_transferencia.js).
+    if (!validacionesReanudadas) {
+        validacionesReanudadas = true;
+        validador.reanudarPendientes().catch(e => logError('❌ Reanudando validaciones de transferencia:', e.message));
+    }
     _lastQR = null;
     _qrNotificado = false;
     clearTimeout(bootTimeout); // Conexión exitosa — cancelar el watchdog
@@ -2575,7 +2628,9 @@ client.on('message_create', async msg => {
                 : bloqueEnvio;
 
             const bloquePrueba = modoPrueba.activo(chatId, historial[memKey]) ? ` | ${modoPruebaMod.CONTEXTO_IA}` : '';
-            const datoInterno = `--- DATO INTERNO --- ${contextoTemporal}${bloquePrueba} | Nombre del contacto: "${nombreFull}"${numEnNombre ? '' : ' (SOLO PARA ENVÍO)'}.${bloqueEnvioTurno ? ` | ${bloqueEnvioTurno}` : ''} | ${descuentoInfo} | ${promoEnvioInfo}${bloqueAdicional ? ` | ${bloqueAdicional}` : ''}${bloqueEstadoEntrega ? ` | ${bloqueEstadoEntrega}` : ''}`;
+            // 🔎 Si su transferencia se está validando o no se ha reflejado, que la IA no diga «recibida».
+            const bloqueTransferencia = validarTransf.bloqueDatoInterno(validador.activa(memKey));
+            const datoInterno = `--- DATO INTERNO --- ${contextoTemporal}${bloquePrueba} | Nombre del contacto: "${nombreFull}"${numEnNombre ? '' : ' (SOLO PARA ENVÍO)'}.${bloqueEnvioTurno ? ` | ${bloqueEnvioTurno}` : ''} | ${descuentoInfo} | ${promoEnvioInfo}${bloqueAdicional ? ` | ${bloqueAdicional}` : ''}${bloqueEstadoEntrega ? ` | ${bloqueEstadoEntrega}` : ''}${bloqueTransferencia ? ` | ${bloqueTransferencia}` : ''}`;
             const gpsRecordatorio = (!yaHayGpsEnInfo && gpsGuardado)
                 ? `\n🚨 GPS VIGENTE DEL CLIENTE (usar este, ignorar coordenadas anteriores en el historial): Coordenadas ${gpsGuardado.lat},${gpsGuardado.lon}. Distancia al negocio: ${gpsGuardado.dist} km. El costo que corresponde ya viene calculado en el DATO INTERNO: PROHIBIDO calcularlo tú.`
                 : '';
@@ -2966,22 +3021,44 @@ client.on('message_create', async msg => {
             // Si la orden se confirma en este mismo turno, su ticket todavía no
             // existe aquí: se marca pagado al crearlo (ver captura_transferencia.js).
             const capturaRecibida = capturaTransf.enEsteTurno(text, textoFull);
+            // 🔎 ¿Se valida con Banxico? (validar_transferencia.js) Entonces no se dice
+            // «recibida» hasta verla en el CEP, ni el ticket va a la cocina antes.
+            const validarConCep = validador.habilitado() && !modoPrueba.activo(chatId, historial[memKey]);
             if (capturaTransf.RE_RECIBIDA.test(text)) {
+                const yaValidando = validarConCep ? validador.activa(memKey) : null;
                 if (!capturaRecibida) {
                     console.log(`⚠️ La IA dio por recibida la transferencia de ${memKey} sin captura en este turno: no se marca pagada`);
+                    if (yaValidando) {
+                        text = validarTransf.reescribirRecibida(text, yaValidando === 'validando'
+                            ? validarTransf.MSG_SIGUE_VALIDANDO : validarTransf.MSG_NO_SE_REFLEJA);
+                    }
                 } else {
                     const porCocinar = adicional.pagarTransferencias(memKey);
                     if (porCocinar.length) console.log(`💸 Transferencia de ${memKey} marcada como pagada`);
-                    // Con la captura empieza a prepararse: primero el tiempo (su ticket
-                    // todavía no está en la plancha) y luego el ticket a la cocina.
-                    const renglonTiempo = await tiempoEstimado.alPagar(memKey);
-                    if (renglonTiempo) {
-                        text = agregarTiempo(text, renglonTiempo);
-                        console.log(`⏱️ ${memKey}: ${renglonTiempo}`);
-                    }
-                    if (TACOS_API_TOKEN && !modoPrueba.activo(chatId, historial[memKey])) {
-                        for (const r of porCocinar) {
-                            mandarAImprimir(r).catch(err => console.error(`❌ No se pudo encolar el #${r} para imprimir:`, err.message));
+                    const totalPorCocinar = (ticketsSesion?.cadena(memKey) || [])
+                        .filter(t => porCocinar.includes(t.receipt))
+                        .reduce((suma, t) => suma + (Number(t.total) || 0), 0);
+                    if (validarConCep && porCocinar.length && validador.iniciar({
+                        memKey, chatId, nombre: nombreFull, adjunto: imagenData, receipts: porCocinar, total: totalPorCocinar,
+                    })) {
+                        text = validarTransf.reescribirRecibida(text, validarTransf.MSG_VALIDANDO);
+                        console.log(`🔎 #${porCocinar.join(', #')}: validando la transferencia con Banxico antes de la cocina`);
+                    } else if (validarConCep && !porCocinar.length && yaValidando) {
+                        // Otra captura mientras se valida la primera: no se dice «recibida».
+                        text = validarTransf.reescribirRecibida(text, yaValidando === 'validando'
+                            ? validarTransf.MSG_SIGUE_VALIDANDO : validarTransf.MSG_NO_SE_REFLEJA);
+                    } else {
+                        // Con la captura empieza a prepararse: primero el tiempo (su ticket
+                        // todavía no está en la plancha) y luego el ticket a la cocina.
+                        const renglonTiempo = await tiempoEstimado.alPagar(memKey);
+                        if (renglonTiempo) {
+                            text = agregarTiempo(text, renglonTiempo);
+                            console.log(`⏱️ ${memKey}: ${renglonTiempo}`);
+                        }
+                        if (TACOS_API_TOKEN && !modoPrueba.activo(chatId, historial[memKey])) {
+                            for (const r of porCocinar) {
+                                mandarAImprimir(r).catch(err => console.error(`❌ No se pudo encolar el #${r} para imprimir:`, err.message));
+                            }
                         }
                     }
                 }
@@ -3085,7 +3162,8 @@ client.on('message_create', async msg => {
                 const modalidadTiempo = adicionalDe ? (decisionAdicional.modalidad || modalidadOrden) : modalidadOrden;
                 const renglonTiempo = esPrueba ? Promise.resolve(null) : tiempoEstimado.alConfirmar({
                     memKey, modalidad: modalidadTiempo, metodo: metodoOrden, adicional: !!adicionalDe,
-                    pagada: capturaRecibida || cobroCodi.esCodi(metodoOrden),
+                    // Si la captura se valida con Banxico, el tiempo sale con la validación.
+                    pagada: (capturaRecibida && !validarConCep) || cobroCodi.esCodi(metodoOrden),
                     envio: modalidadTiempo === 'domicilio' ? (cuenta.leerEnvio(text) ?? ventaJSON?.costo_envio ?? 0) : 0,
                 });
 
@@ -3145,14 +3223,27 @@ client.on('message_create', async msg => {
                             // se manda (ver "Transferencia recibida" arriba). Sin la tabla de la
                             // sesión no habría con qué mandarlo después: va de una vez.
                             // La captura que llegó en este turno ya pagó este ticket: va de una vez.
+                            let validandoEste = false;
                             if (metodoOrden === 'transferencia' && capturaRecibida) {
                                 adicional.pagarTransferencias(memKey);
-                                console.log(`💸 #${ordenLoyverse.receipt_number} llegó con su captura: va a la cocina`);
+                                // 🔎 La captura llegó con la confirmación: también se valida con Banxico.
+                                validandoEste = validarConCep && !esPrueba && validador.iniciar({
+                                    memKey, chatId, nombre: nombreFull, adjunto: imagenData,
+                                    receipts: [ordenLoyverse.receipt_number], total: Number(ordenLoyverse.total),
+                                });
+                                if (validandoEste) {
+                                    text = validarTransf.reescribirRecibida(text, validarTransf.MSG_VALIDANDO);
+                                    console.log(`🔎 #${ordenLoyverse.receipt_number} llegó con su captura: se valida con Banxico antes de la cocina`);
+                                } else {
+                                    console.log(`💸 #${ordenLoyverse.receipt_number} llegó con su captura: va a la cocina`);
+                                }
                             }
                             const esperaCaptura = capturaTransf.esperaCaptura({
                                 metodo: metodoOrden, hayTabla: !!ticketsSesion, capturaRecibida,
                             });
-                            if (TACOS_API_TOKEN && cobroCodi.esCodi(metodoOrden)) {
+                            if (validandoEste) {
+                                // La validación lo manda a la cocina (validar_transferencia.js).
+                            } else if (TACOS_API_TOKEN && cobroCodi.esCodi(metodoOrden)) {
                                 // 📲 CoDi: entra a la cocina cuando pey confirme el pago (lo manda tacos-api).
                                 cobroCodiEnCurso = pedirCobroCodi({
                                     chatId, memKey, num, nombreFull, prueba: esPrueba,

@@ -56,7 +56,7 @@ Incoming message
   → skip if admin/status/group
   → business-hours check (Tue–Sun 6 PM–12:30 AM, GMT-7; closed Mon; after midnight it is still the previous night's service — src/bot/horario.js)
   → react 👀
-  → extract media / GPS / catalog data
+  → extract media / GPS / catalog data (documents: only PDFs and images go through, e.g. a bank sending the transfer receipt as a PDF — src/bot/documento_adjunto.js, ticket 5216 on 12-dic-2026; the PDF counts as the transfer capture like an image)
   → 15-second window from the first message (src/bot/ventana_mensajes.js, Antonio 9-dic-2026): what the customer sends in that time goes in the same turn; follow-ups don't restart it, and the time spent downloading a photo or audio counts inside it. A message still being prepared at 15 s holds the turn until it's ready (at most 30 s from its arrival). A message after the turn was released opens a new window; if the AI hadn't answered yet, `turno_en_curso.js` drops that answer and replies to both together
   → Gemini AI call (model chain principal → fallbacks in a staggered race, skipping paused models; one more try 5 s later if it throws — src/bot/reintento_ia.js; retry on empty response)
   → order review (src/bot/pedido_escrito.js): a product that isn't on the menu or has no price, a meat that isn't the product's, a confirmation without products or with other products than the last bill → one more AI call with a system notice saying what failed

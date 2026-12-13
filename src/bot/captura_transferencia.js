@@ -11,12 +11,14 @@
 // Loyverse y no se imprimió hasta que se mandó a mano.
 
 const RE_RECIBIDA = /Transferencia recibida/i;
-const RE_IMAGEN = /\[IMAGEN ADJUNTA\]/;
+// El comprobante en PDF (documento_adjunto.js) cuenta igual que la imagen:
+// 12-dic-2026, ticket 5216.
+const RE_IMAGEN = /\[(?:IMAGEN ADJUNTA|PDF ADJUNTO)\]/;
 
 /**
  * ¿Llegó la captura en este turno? La IA la da por recibida y el cliente mandó
- * una imagen. Sin imagen no cuenta: el 3-oct-2026 la IA dio por recibida una
- * transferencia porque el cliente citó el número de cuenta.
+ * una imagen o un PDF. Sin adjunto no cuenta: el 3-oct-2026 la IA dio por
+ * recibida una transferencia porque el cliente citó el número de cuenta.
  * @param {string} textoIA      la respuesta de la IA
  * @param {string} textoCliente lo que mandó el cliente en este turno
  */

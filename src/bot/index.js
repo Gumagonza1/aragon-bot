@@ -41,6 +41,7 @@ const { resolverLidAPhone, esTelefonoPlausible } = require('./lid_phone');
 const envio          = require('./envio');
 const { crearDistanciaEnvio, kmEnLineaRecta, FACTOR_SIN_RUTA } = require('./distancia_envio');
 const capturaTransf  = require('./captura_transferencia');
+const documentoAdjunto = require('./documento_adjunto');
 const cobroCodi      = require('./cobro_codi');
 const modoPruebaMod  = require('./modo_prueba');
 const modoPrueba     = modoPruebaMod.crearModoPrueba();
@@ -1953,8 +1954,11 @@ client.on('message_create', async msg => {
     // Ignorar tipos que no son interacción real del cliente
     const TIPOS_IGNORADOS = ['notification', 'notification_template', 'e2e_notification',
         'call_log', 'protocol', 'revoked', 'unknown',
-        'video', 'document', 'vcard', 'multi_vcard'];
+        'video', 'vcard', 'multi_vcard'];
     if (TIPOS_IGNORADOS.includes(msg.type)) return;
+    // De los documentos solo se leen PDF e imágenes: hay bancos que mandan así el
+    // comprobante de la transferencia (documento_adjunto.js, ticket 5216).
+    if (msg.type === 'document' && !documentoAdjunto.seLee(msg)) return;
 
     // 🎁 Difusión pendiente: si este cliente no recibió el mensaje GRACIAS10, enviárselo ahora
     if (difusionPendiente.has(memKey) && new Date() < FECHA_EXPIRACION_DESCUENTO) {
@@ -2212,7 +2216,7 @@ client.on('message_create', async msg => {
             }
         }
 
-        // SOPORTE DE MEDIOS (imagen / sticker / nota de voz / audio) — excluir ubicaciones y productos del catálogo
+        // SOPORTE DE MEDIOS (imagen / sticker / nota de voz / audio / PDF) — excluir ubicaciones y productos del catálogo
         // Los productos compartidos traen thumbnail como hasMedia, pero se procesan abajo como type === 'product'
         if (msg.hasMedia && msg.type !== 'location' && msg.type !== 'live_location' && msg.type !== 'product') {
             // downloadMedia() puede colgarse indefinidamente sin lanzar error (bug conocido de
@@ -2229,6 +2233,7 @@ client.on('message_create', async msg => {
                 const esSticker = msg.type === 'sticker';
                 const esAudio = msg.type === 'ptt' || msg.type === 'audio' || media.mimetype.includes('audio');
                 const esImagen = media.mimetype.includes('image');
+                const esPdf = documentoAdjunto.esPdf(media.mimetype);
 
                 if (esAudio) {
                     buzon[chatId].texto += " [NOTA DE VOZ]";
@@ -2248,6 +2253,14 @@ client.on('message_create', async msg => {
                         inlineData: { data: media.data, mimeType: media.mimetype }
                     };
                     buzon[chatId].info += `\n📸 INSTRUCCIÓN: Analiza la imagen. Si es una captura de Google Maps o muestra una dirección, NO la uses para el domicilio: la ubicación solo se toma del pin de WhatsApp, así que pídeselo.`;
+                } else if (esPdf) {
+                    // Comprobante de transferencia en PDF (documento_adjunto.js): Gemini lee PDF directo.
+                    buzon[chatId].texto += ` ${documentoAdjunto.ETIQUETA_PDF}`;
+                    buzon[chatId].imagen = {
+                        inlineData: { data: media.data, mimeType: 'application/pdf' }
+                    };
+                    buzon[chatId].info += documentoAdjunto.instruccionPdf(media.filename || msg._data?.filename);
+                    console.log(`📄 [${chatId}] PDF adjunto: ${media.filename || msg._data?.filename || '(sin nombre)'}`);
                 }
             }
         }

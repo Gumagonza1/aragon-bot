@@ -32,6 +32,10 @@ services:
       - BANCO_CLABE=${BANCO_CLABE}
       - BANCO_NOMBRE=${BANCO_NOMBRE}
       - BANCO_TITULAR=${BANCO_TITULAR}
+      # Con la captura de una transferencia el bot la busca en el CEP de Banxico antes
+      # de decir «recibida» y de mandar el ticket a la cocina (src/bot/validar_transferencia.js).
+      # CEP_VALIDAR=apagado regresa al flujo de antes. Vacía = prendido.
+      - CEP_VALIDAR=${CEP_VALIDAR:-}
       - NEGOCIO_LAT=${NEGOCIO_LAT}
       - NEGOCIO_LON=${NEGOCIO_LON}
       - NEGOCIO_DIRECCION=${NEGOCIO_DIRECCION}

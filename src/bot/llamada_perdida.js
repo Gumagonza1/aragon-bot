@@ -9,12 +9,18 @@
 //
 // Las marcas llegan por escucha_llamadas.js, no por message_create. Se relee
 // la marca tras una pausa antes de decidir, por si su resultado cambia.
+//
+// Un solo mensaje por chat cada 30 min, aunque llame varias veces, pero solo
+// mientras el aviso sería el mismo. Si el que se mandó fue el de «cerrado» y
+// ya abrimos, la siguiente llamada sí recibe el saludo: el 13-dic-2026 una
+// clienta llamó a las 5:59 (le llegó «estamos cerrados») y otra vez a las 6:13
+// y 6:14, y el bot no le volvió a escribir.
 
 const RESULTADO_PERDIDA = 'Missed';
 
 const ESPERA_RESULTADO_MS = 4000;        // pausa antes de releer la marca
 const INTENTOS_RESULTADO = 4;            // relecturas mientras no haya resultado
-const ENFRIAMIENTO_MS = 30 * 60 * 1000;  // un solo mensaje por chat cada 30 min, aunque llame varias veces
+const ENFRIAMIENTO_MS = 30 * 60 * 1000;  // un solo mensaje del mismo tipo por chat cada 30 min
 const ANTIGUEDAD_MAX_S = 10 * 60;        // marcas viejas (sincronización al reconectar) no se contestan
 
 const MENSAJE_ABIERTO =
@@ -29,16 +35,28 @@ function resultadoDe(msg) {
     return datos.callOutcome || null;
 }
 
+const TIPO_ABIERTO = 'abierto';
+const TIPO_CERRADO = 'cerrado';
+const TIPO_PAUSA = 'pausa';
+
+/** Qué aviso le tocaría: el mismo orden que textoAviso. */
+function tipoAviso({ abierto, pausa }) {
+    if (!abierto) return TIPO_CERRADO;
+    if (pausa) return TIPO_PAUSA;
+    return TIPO_ABIERTO;
+}
+
 /**
  * El texto para el cliente. Cerrado: el mismo aviso de horario que reciben
  * los mensajes fuera de horario, sin repetir el saludo.
  */
 function textoAviso({ abierto, pausa, mensajeCerrado, mensajePausa }) {
-    if (!abierto) {
+    const tipo = tipoAviso({ abierto, pausa });
+    if (tipo === TIPO_CERRADO) {
         const cuerpo = String(mensajeCerrado()).replace(/^¡Hola!\s*👋\s*/, '');
         return `${INTRO_CERRADO}\n\n${cuerpo}`;
     }
-    if (pausa) return mensajePausa;
+    if (tipo === TIPO_PAUSA) return mensajePausa;
     return MENSAJE_ABIERTO;
 }
 
@@ -58,13 +76,17 @@ function crearAvisoLlamadaPerdida({
     ahora = Date.now,
     esperar = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
-    const ultimoAviso = new Map(); // chatId → ms del último mensaje
+    const ultimoAviso = new Map(); // chatId → { ms, tipo } del último mensaje
     const enCurso = new Set();     // chats con una marca en revisión
 
     function olvidarViejos(t) {
-        for (const [chat, ms] of ultimoAviso) {
-            if (t - ms >= ENFRIAMIENTO_MS) ultimoAviso.delete(chat);
+        for (const [chat, aviso] of ultimoAviso) {
+            if (t - aviso.ms >= ENFRIAMIENTO_MS) ultimoAviso.delete(chat);
         }
+    }
+
+    function estadoActual(esPrueba) {
+        return { abierto: esPrueba || estaAbierto(), pausa: pausaGlobal() };
     }
 
     async function resultadoFinal(msg) {
@@ -90,7 +112,12 @@ function crearAvisoLlamadaPerdida({
         const edadS = t / 1000 - (Number(msg.timestamp) || 0);
         if (edadS > ANTIGUEDAD_MAX_S) return { avisado: false, motivo: 'marca vieja' };
         if (enCurso.has(chatId)) return { avisado: false, motivo: 'ya se está revisando' };
-        if (ultimoAviso.has(chatId)) return { avisado: false, motivo: 'ya se le escribió' };
+        const anterior = ultimoAviso.get(chatId);
+        if (anterior && anterior.tipo === tipoAviso(estadoActual(esPrueba))) {
+            const min = Math.round((t - anterior.ms) / 60000);
+            log(`📞 Llamada de ${chatId} (${resultadoDe(msg) || "sin resultado"}): ya se le escribió el aviso de ${anterior.tipo} hace ${min} min — no se repite`);
+            return { avisado: false, motivo: 'ya se le escribió' };
+        }
 
         enCurso.add(chatId);
         try {
@@ -100,17 +127,16 @@ function crearAvisoLlamadaPerdida({
                 return { avisado: false, motivo: resultado || 'sin resultado' };
             }
 
-            const texto = textoAviso({
-                abierto: esPrueba || estaAbierto(),
-                pausa: pausaGlobal(),
-                mensajeCerrado,
-                mensajePausa,
-            });
-            ultimoAviso.set(chatId, ahora());
+            const estado = estadoActual(esPrueba);
+            const texto = textoAviso({ ...estado, mensajeCerrado, mensajePausa });
+            ultimoAviso.set(chatId, { ms: ahora(), tipo: tipoAviso(estado) });
             try {
                 await enviar(chatId, texto);
             } catch (e) {
-                ultimoAviso.delete(chatId); // que la próxima llamada sí lo intente
+                // Que la próxima llamada sí lo intente; sin borrar un aviso
+                // anterior que sí salió.
+                if (anterior) ultimoAviso.set(chatId, anterior);
+                else ultimoAviso.delete(chatId);
                 throw e;
             }
             log(`📞 Llamada perdida de ${chatId}: se le escribió`);
@@ -126,6 +152,7 @@ function crearAvisoLlamadaPerdida({
 module.exports = {
     crearAvisoLlamadaPerdida,
     textoAviso,
+    tipoAviso,
     resultadoDe,
     MENSAJE_ABIERTO,
     ESPERA_RESULTADO_MS,

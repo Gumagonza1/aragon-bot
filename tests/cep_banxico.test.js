@@ -13,8 +13,8 @@ const { crearClienteCep, leerXmlCep, leerRespuestaValida, CEP_ESPACIO_MIN_MS, CE
 
 // Con la forma del XML real del 12-dic-2026; los datos son de mentira.
 const XML = '<?xml version="1.0" encoding="UTF-8"?>\n' +
-    '<SPEI_Tercero FechaOperacion="2026-12-14" Hora="22:45:59" ClaveSPEI="90661" sello="AAA" claveRastreo="085900000000000001">\n' +
-    '    <Beneficiario BancoReceptor="KLAR" Nombre="TITULAR DE PRUEBA" TipoCuenta="40" Cuenta="661000000000000001" RFC="XAXX010101000" Concepto="tacos" IVA="0.00" MontoPago="238.00"/>\n' +
+    '<SPEI_Tercero FechaOperacion="2026-12-14" Hora="22:45:59" ClaveSPEI="40012" sello="AAA" claveRastreo="085900000000000001">\n' +
+    '    <Beneficiario BancoReceptor="BBVA MEXICO" Nombre="TITULAR DE PRUEBA" TipoCuenta="40" Cuenta="012000000000000001" RFC="XAXX010101000" Concepto="tacos" IVA="0.00" MontoPago="238.00"/>\n' +
     '    <Ordenante BancoEmisor="BANAMEX" Nombre="CLIENTE DE PRUEBA" TipoCuenta="40" Cuenta="002000000000000001" RFC="XAXX010101000"/>\n' +
     '</SPEI_Tercero>';
 
@@ -42,13 +42,13 @@ function reloj() {
     return r;
 }
 
-const CONSULTA = { fecha: '12-12-2026', clave: '085900000000000001', emisor: '40002', receptor: '90661', cuenta: '661000000000000001', monto: 238 };
+const CONSULTA = { fecha: '12-12-2026', clave: '085900000000000001', emisor: '40002', receptor: '40012', cuenta: '012000000000000001', monto: 238 };
 
 test('lee el XML del CEP', () => {
     const cep = leerXmlCep(XML);
     assert.strictEqual(cep.claveRastreo, '085900000000000001');
     assert.strictEqual(cep.monto, 238);
-    assert.strictEqual(cep.cuenta, '661000000000000001');
+    assert.strictEqual(cep.cuenta, '012000000000000001');
     assert.strictEqual(cep.bancoEmisor, 'BANAMEX');
     assert.strictEqual(cep.fechaOperacion, '2026-12-14');
     assert.strictEqual(leerXmlCep('<html>error</html>'), null);
@@ -127,11 +127,11 @@ test('un 429 o 403 de Banxico también pausa', async () => {
 test('la lista de bancos se pide una vez por día', async () => {
     const r = reloj();
     const { fetch, llamadas } = falsoFetch({
-        'instituciones.do': { texto: JSON.stringify({ instituciones: [['40002', 'BANAMEX'], ['90661', 'KLAR']] }) },
+        'instituciones.do': { texto: JSON.stringify({ instituciones: [['40002', 'BANAMEX'], ['40012', 'BBVA MEXICO']] }) },
     }, r);
     const cep = crearClienteCep({ fetch, ahora: r.ahora, dormir: r.dormir, log: {} });
     const a = await cep.instituciones('12-12-2026');
     await cep.instituciones('12-12-2026');
-    assert.deepStrictEqual(a[1], { codigo: '90661', nombre: 'KLAR' });
+    assert.deepStrictEqual(a[1], { codigo: '40012', nombre: 'BBVA MEXICO' });
     assert.strictEqual(llamadas.length, 1);
 });

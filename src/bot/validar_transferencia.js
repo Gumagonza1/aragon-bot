@@ -17,8 +17,9 @@
 //    «Ya estamos preparando tu pedido. Tu transferencia todavía no se refleja;
 //    en cuanto llegue te confirmamos». Se avisa al admin y se sigue buscando a
 //    los 6, 12, 20 y 30 min; si aparece, se le dice «¡Transferencia recibida!».
-// 5. Lo que no se puede validar (sin clave de rastreo, Klar a Klar, comprobante
-//    ya usado en otro pedido, Banxico pidió captcha) va como el 4, sin esperar.
+// 5. Lo que no se puede validar (sin clave de rastreo, del mismo banco que la
+//    cuenta, comprobante ya usado en otro pedido, Banxico pidió captcha) va
+//    como el 4, sin esperar.
 //
 // CEP_VALIDAR=apagado regresa al flujo de antes.
 
@@ -67,7 +68,7 @@ function textoAlerta(v, motivo, datos, extra = {}) {
         no_es_comprobante: 'el archivo no parece un comprobante de transferencia',
         sin_clave:         'el comprobante no trae clave de rastreo (o no se lee)',
         repetida:          `ese comprobante ya se usó${extra.previa ? ` en el #${extra.previa.receipts.join(', #')}` : ' en otro pedido'}`,
-        mismo_banco:       'es de Klar a Klar: no pasa por Banxico',
+        mismo_banco:       'es del mismo banco que la cuenta: no pasa por Banxico',
         no_aparece:        'no apareció en Banxico en 3 min (sigo buscando hasta 30 min)',
         banxico_pausado:   'Banxico pidió el código de seguridad o contestó raro: dejé de consultarlo 1 h',
         monto_menor:       `Banxico dice $${extra.montoCep} y el pedido es de $${v.total}`,
@@ -77,7 +78,7 @@ function textoAlerta(v, motivo, datos, extra = {}) {
     const clave = datos?.clave ? `\nClave de rastreo: ${datos.clave}${datos.bancoEmisor ? ` (${datos.bancoEmisor})` : ''}` : '';
     return `⚠️ *Transferencia sin confirmar* — ${v.nombre || v.chatId}\n` +
         `#${v.receipts.join(', #')} · $${v.total}\n${razones[motivo] || motivo}${clave}\n` +
-        'Ya entró a cocina: revísala en Klar antes de que salga la moto.';
+        'Ya entró a cocina: revísala en el banco antes de que salga la moto.';
 }
 
 /**
@@ -191,7 +192,7 @@ function crearValidadorTransferencias({
             if (t === DECISION_MS && !v.cocinado) await soltarSinConfirmar(v, 'no_aparece', datos, { seguir: true });
         }
         db.estado(v.id, 'no_aparecio', { motivo: 'no_aparece', tsFin: ahora() });
-        alertar(`❌ La transferencia del #${v.receipts.join(', #')} ($${v.total}) no apareció en Banxico en 30 min. Revísala en Klar.`);
+        alertar(`❌ La transferencia del #${v.receipts.join(', #')} ($${v.total}) no apareció en Banxico en 30 min. Revísala en el banco.`);
     }
 
     /**

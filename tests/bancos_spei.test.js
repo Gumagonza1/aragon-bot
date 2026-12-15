@@ -38,7 +38,7 @@ test('se prueba el banco del comprobante y STP; sin banco, solo STP', () => {
 });
 
 test('el banco de una CLABE sale de sus 3 primeros dígitos', () => {
-    assert.strictEqual(codigoDeClabe('661000000000000001'), '90661');
+    assert.strictEqual(codigoDeClabe('699000000000000001'), '90699');
     assert.strictEqual(codigoDeClabe('646000000000000001'), '90646');
     assert.strictEqual(codigoDeClabe('002000000000000001'), '40002');
     assert.strictEqual(codigoDeClabe('012 000 0000'), '40012');

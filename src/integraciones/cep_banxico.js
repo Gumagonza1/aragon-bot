@@ -5,7 +5,7 @@
 // cualquiera puede consultar en banxico.org.mx/cep con la fecha, la clave de
 // rastreo, el banco que manda, el que recibe, la cuenta y el monto. No hay API
 // oficial: es el formulario de la página. Probado el 12-dic-2026 con un pago
-// real de Banamex a la cuenta Klar (Antonio pidió validar así las
+// real de Banamex a la cuenta del negocio (Antonio pidió validar así las
 // transferencias: los que pagan por STP o neobancos no tienen CoDi).
 //
 // Banxico detecta robots, así que aquí se consulta con cuidado:

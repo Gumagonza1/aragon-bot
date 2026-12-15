@@ -20,9 +20,9 @@ const {
 const { crearValidacionesDb } = require('../src/datos/validaciones_transferencia_db');
 const { limpiar } = require('../src/bot/comprobante_datos');
 
-const CLABE = '661000000000000001';
+const CLABE = '012000000000000001';
 const ADJUNTO = { inlineData: { data: 'JVBERi0x', mimeType: 'application/pdf' } };
-const DATOS = { esComprobante: true, clave: '085900000000000001', bancoEmisor: 'Banamex', bancoReceptor: 'Klar', monto: 238, fecha: '2026-12-12' };
+const DATOS = { esComprobante: true, clave: '085900000000000001', bancoEmisor: 'Banamex', bancoReceptor: 'BBVA', monto: 238, fecha: '2026-12-12' };
 const INICIO = Date.UTC(2026, 11, 13, 4, 46);
 
 /** Un validador con todo de mentira. `aparece(t)` dice si Banxico ya la tiene al minuto t. */
@@ -34,7 +34,7 @@ function armar({ datos = DATOS, aparece = () => true, cepMonto = 238, pausar = f
     const consultas = [];
     const db = crearValidacionesDb(new Database(':memory:'));
     const cep = {
-        instituciones: async () => [{ codigo: '40002', nombre: 'BANAMEX' }, { codigo: '90661', nombre: 'KLAR' }, { codigo: '90646', nombre: 'STP' }],
+        instituciones: async () => [{ codigo: '40002', nombre: 'BANAMEX' }, { codigo: '40012', nombre: 'BBVA MEXICO' }, { codigo: '90646', nombre: 'STP' }],
         consultar: async (q) => {
             consultas.push({ ...q, t: r.t - INICIO });
             if (pausar) { const e = new Error('pausa'); e.name = 'CepPausado'; throw e; }
@@ -109,12 +109,12 @@ test('sin clave de rastreo: a la cocina de una vez, sin decir recibida', async (
     assert.ok(!/recibida/i.test(x.mensajes[0].texto));
 });
 
-test('de Klar a Klar no se busca en Banxico', async () => {
-    const x = armar({ datos: { ...DATOS, bancoEmisor: 'Klar' } });
+test('del mismo banco que la cuenta no se busca en Banxico', async () => {
+    const x = armar({ datos: { ...DATOS, bancoEmisor: 'BBVA' } });
     x.v.iniciar(pedido());
     await x.terminar();
     assert.strictEqual(x.consultas.length, 0);
-    assert.ok(x.avisos[0].includes('Klar a Klar'));
+    assert.ok(x.avisos[0].includes('mismo banco'));
 });
 
 test('el mismo comprobante en otro pedido: repetido', async () => {
@@ -180,7 +180,7 @@ test('la frase de la IA se cambia por la de validar', () => {
 });
 
 test('lo que lee Gemini del comprobante: lo dudoso queda en null', () => {
-    const l = limpiar({ es_comprobante: true, clave_rastreo: '0859 0000 1111', banco_emisor: ' Banamex ', banco_receptor: 'Klar', monto: '238.00', fecha: '2026-12-12' });
+    const l = limpiar({ es_comprobante: true, clave_rastreo: '0859 0000 1111', banco_emisor: ' Banamex ', banco_receptor: 'BBVA', monto: '238.00', fecha: '2026-12-12' });
     assert.strictEqual(l.clave, '085900001111');
     assert.strictEqual(l.monto, 238);
     assert.strictEqual(l.bancoEmisor, 'Banamex');

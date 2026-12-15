@@ -81,7 +81,7 @@ With a transfer, the order used to go to the kitchen as soon as the AI said «¡
 5. If it doesn't show up by 3 min, the ticket goes to the kitchen anyway, but the bot does NOT say «recibida» (Antonio: "si la transferencia no aparece, no puede decir recibida"). It says «Ya estamos preparando tu pedido 🌮 Tu transferencia todavía no se refleja; en cuanto llegue te confirmamos». The admin is alerted, and the lookup continues at 6, 12, 20 and 30 min. If it shows up later: «¡Transferencia recibida!» plus a notice to the admin.
 6. What can't be validated goes like step 5, without waiting:
    - no tracking key;
-   - Klar to Klar, which doesn't go through SPEI;
+   - sent from the same bank as the receiving account, which doesn't go through SPEI;
    - a tracking key already used in another order;
    - a smaller amount;
    - Banxico asking for the captcha or answering something unexpected. It is never solved: lookups pause for 1 h.

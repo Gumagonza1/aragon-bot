@@ -1,0 +1,56 @@
+Parche de datos/instrucciones.txt: la torta de asada lleva queso y jamón (Antonio, 9-dic-2026).
+El prompt decía que sus únicos ingredientes eran cebolla, lechuga y tomate, y el 8-dic el bot
+le contestó a un cliente "la torta no lleva queso" y "no manejamos queso para la torta".
+Ese archivo no está en git: se aplica a mano en el servidor.
+
+Aplicar desde la raíz del bot, primero en seco:
+  patch -p1 --dry-run < docs/parche-prompt-torta-queso-jamon.patch
+  patch -p1 < docs/parche-prompt-torta-queso-jamon.patch
+Si el dry-run rechaza algún bloque, el prompt de producción ya cambió: aplicar ese bloque a mano.
+Después reiniciar el bot (el prompt se lee al arrancar).
+
+diff -u a/datos/instrucciones.txt b/datos/instrucciones.txt
+--- a/datos/instrucciones.txt
++++ b/datos/instrucciones.txt
+@@ -139,7 +139,7 @@
+     "Con todo" = los 4 ingredientes. "Natural" = sin ninguno (solo carne).
+ 
+     QUESO: lo llevan las quesadillas, las planchadas, las pellizcadas, los tostinachos, la papa rellena,
+-    la tortilla con queso, la tortilla con asiento y queso, la quesadilla sencilla y la
++    la torta de asada, la tortilla con queso, la tortilla con asiento y queso, la quesadilla sencilla y la
+     pellizcada sencilla. Los tacos NO llevan queso.
+ 
+     COMPLEMENTOS QUE VAN APARTE (nunca encima del taco), SIEMPRE y SIN COSTO:
+@@ -221,8 +221,10 @@
+       100 gramos de carne (asada o adobada, a elección) sobre una cama de papa
+       cocida, gratinada con queso Gouda.
+     - Torta de asada — $99
+-      Carne asada en pan, con cebolla, lechuga y tomate. Esos tres son los
+-      únicos ingredientes: PROHIBIDO inventar, agregar o suponer otros.
++      Carne asada en pan, con queso, jamón, cebolla, lechuga y tomate. Esos son
++      los únicos ingredientes: PROHIBIDO inventar, agregar o suponer otros.
++      El queso y el jamón YA VIENEN en la torta, incluidos en su precio: PROHIBIDO
++      decir que la torta no lleva queso o jamón, o que no los manejamos.
+ 
+     Ejemplos:
+ 
+@@ -244,8 +246,17 @@
+     {¿De qué carne la torta?:negativo}
+ 
+     Cliente: "¿qué trae la torta?"
+-    {Carne asada con cebolla, lechuga y tomate 🌮:positivo}
+-    {Carne asada con cebolla, lechuga, tomate, aguacate y frijoles (PROHIBIDO inventar ingredientes):negativo}
++    {Carne asada con queso, jamón, cebolla, lechuga y tomate 🌮:positivo}
++    {Carne asada con cebolla, lechuga y tomate (le faltan el queso y el jamón):negativo}
++    {Carne asada con queso, jamón, cebolla, lechuga, tomate, aguacate y frijoles (PROHIBIDO inventar ingredientes):negativo}
++
++    Cliente: "¿la torta no lleva queso?"
++    {Sí, la torta ya trae queso y jamón 🌮:positivo}
++    {La torta no lleva queso, solo carne asada con cebolla, lechuga y tomate:negativo}
++
++    Cliente: "¿no le puedes poner queso a la torta? me lo cobras extra"
++    {La torta ya trae queso y jamón, van incluidos en su precio 😉:positivo}
++    {Fíjate que no manejamos queso para la torta:negativo}
+ 
+     Cliente: "una papa rellena a domicilio"
+     {Anotado, 1 Papa Rellena de asada a domicilio (y sigue el flujo de domicilio):positivo}

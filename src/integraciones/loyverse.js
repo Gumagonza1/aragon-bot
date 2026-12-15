@@ -9,6 +9,11 @@ const envio = require('../bot/envio');   // tarifario de zonas: única fuente de
 const { gruposEntreParentesis } = require('./parentesis');
 const preciosLoyverse = require('./precios_loyverse');
 const { notaEmpaque } = require('./empaque');
+const productoMenu = require('./producto_menu');
+const modsTicket = require('./modificadores_ticket');
+const comboTicket = require('./combo_ticket');
+const { normalizar } = productoMenu;
+const { extraerVerduras, extraerInstruccionesCustom, resolverLineNote } = modsTicket;
 
 // 🔑 TOKEN DE LOYVERSE (env var o datos/loyverse_token.txt)
 let LOYVERSE_TOKEN = '';
@@ -109,34 +114,6 @@ async function buscarClientePorTelefono(numeroCliente) {
     }
 }
 
-// 🎛️ HELPER: Filtrar modificadores válidos para un producto
-// Retorna { validos: [...], rechazados: [...] }
-// Solo pasa los modifiers que el producto realmente tiene asignados en Loyverse
-function filtrarModificadoresValidos(modificadores, itemId) {
-    if (!itemId || !ITEM_MODIFIERS[itemId]) {
-        // Si no tenemos info del producto, pasar todo como estaba (sin validación)
-        if (Object.keys(ITEM_MODIFIERS).length === 0) return { validos: modificadores, rechazados: [] };
-        // Si tenemos el mapa pero el producto no está, rechazar todos
-        console.log(`    ⚠️ Producto ${itemId?.substring(0,8)}... no tiene modifiers registrados`);
-        return { validos: [], rechazados: modificadores };
-    }
-    
-    const permitidos = ITEM_MODIFIERS[itemId].modifier_ids || [];
-    const validos = [];
-    const rechazados = [];
-    
-    for (const mod of modificadores) {
-        if (permitidos.includes(mod.modifier_id)) {
-            validos.push(mod);
-        } else {
-            rechazados.push(mod);
-            console.log(`    ❌ Modifier ${mod.modifier_id.substring(0,8)}... NO pertenece a este producto → rechazado`);
-        }
-    }
-    
-    return { validos, rechazados };
-}
-
 // 🏠 HELPER: Extraer costo de domicilio desde el nombre del cliente
 // Ej: "<nombre> 15" → 15 | "<nombre compuesto> 30" → 30 | "<nombre sin número>" → null
 function extraerDomicilioDesdeNombre(nombreCliente) {
@@ -149,206 +126,6 @@ function extraerDomicilioDesdeNombre(nombreCliente) {
         return costo;
     }
     return null;
-}
-
-// 📝 HELPER: Extraer instrucciones custom de cocina del texto
-// Ej: "bien picado", "en trozos", "gerber", "no muy picado" → van al line_note
-// Devuelve { instrucciones: "bien picado, en trozos", textoLimpio: texto sin esas frases }
-function extraerInstruccionesCustom(texto) {
-    const patrones = [
-        /carne\s+(bien|muy|poco|no\s+muy)\s+picad(?:[ao]|ita|ito)/gi,
-        /carne\s+en\s+trozos/gi,
-        /carne\s+gerber/gi,
-        /bien\s+picad(?:[ao]|ita|ito)/gi,
-        /no\s+muy\s+picad(?:[ao]|ita|ito)/gi,
-        /poco\s+picad(?:[ao]|ita|ito)/gi,
-        /muy\s+picad(?:[ao]|ita|ito)/gi,
-        /en\s+trozos/gi,
-        /\bgerber\b/gi,
-        /finamente\s+picad(?:[ao]|ita|ito)/gi,
-    ];
-    const encontradas = [];
-    let textoLimpio = texto;
-    for (const rx of patrones) {
-        // Buscar en textoLimpio (no en texto original) para evitar duplicados
-        const matches = textoLimpio.match(rx);
-        if (matches) {
-            matches.forEach(m => encontradas.push(m.trim()));
-            textoLimpio = textoLimpio.replace(rx, '');
-        }
-    }
-    textoLimpio = textoLimpio
-        .replace(/,\s*,/g, ',')
-        .replace(/\(\s*,/g, '(')
-        .replace(/,\s*\)/g, ')')
-        .replace(/,\s*$/gm, '')
-        .trim();
-    return {
-        instrucciones: encontradas.length > 0 ? encontradas.join(', ') : null,
-        textoLimpio
-    };
-}
-
-// 🔧 HELPER: Buscar la MEJOR opción en un grupo (scoring por precisión)
-// Score: 1000=exacto | 100+len=texto-contiene-clave (más larga gana) | 10+len=palabras-en-común
-// Ej: "tortilla dorada" (score=114) gana sobre "tortilla" (score=108)
-// Ej: clave "cebada de litro" → palabras ["cebada","litro"] en "agua de cebada litro" → score=15
-// Devuelve { key, val } con el mejor match (o null)
-// key: la clave exacta del config que ganó — usada para logging y yaEnModifier
-function buscarEnGrupo(grupo, textoNorm) {
-    if (!grupo) return null;
-    let mejorMatch = null;
-    let mejorClave = null;
-    let mejorScore = 0;
-    for (const [key, val] of Object.entries(grupo)) {
-        if (key.startsWith('_')) continue;
-        let score = 0;
-        if (textoNorm === key) {
-            score = 1000;
-        } else if (textoNorm.includes(key)) {
-            score = 100 + key.length;          // más larga gana: "tortilla dorada"(115) > "tortilla"(108)
-        } else if (key.includes(textoNorm)) {
-            score = 50 + textoNorm.length;
-        } else {
-            // Palabras del key presentes en el texto (cualquier orden)
-            // "cebada de litro" → ["cebada","litro"] en "agua de cebada litro" ✅
-            const palabrasKey = key.split(' ').filter(p => p.length > 2);
-            if (palabrasKey.length >= 2 && palabrasKey.every(p => textoNorm.includes(p))) {
-                score = 10 + key.length;
-            }
-        }
-        if (score > mejorScore) {
-            mejorScore = score;
-            mejorMatch = val;
-            mejorClave = key;
-        }
-    }
-    return mejorMatch ? { key: mejorClave, val: mejorMatch } : null;
-}
-
-// 🔧 HELPER: Buscar TODOS los matches en un grupo
-// deduplicarPor: 'modifier_id' (default, para bebidas) | 'option_id' (para carnes revueltas, múltiples opciones del mismo grupo)
-function buscarTodosEnGrupo(grupo, textoNorm, deduplicarPor = 'modifier_id') {
-    if (!grupo) return [];
-    const candidatos = [];
-    for (const [key, val] of Object.entries(grupo)) {
-        if (key.startsWith('_')) continue;
-        let score = 0;
-        if (textoNorm === key)                  score = 1000;
-        else if (textoNorm.includes(key))       score = 100 + key.length;
-        else if (key.includes(textoNorm))       score = 50 + textoNorm.length;
-        else {
-            const palabrasKey = key.split(' ').filter(p => p.length > 2);
-            if (palabrasKey.length >= 2 && palabrasKey.every(p => textoNorm.includes(p)))
-                score = 10 + key.length;
-        }
-        if (score > 0) candidatos.push({ key, val, score });
-    }
-    // Ordenar por score desc; elegir el mejor por cada clave de deduplicación
-    candidatos.sort((a, b) => b.score - a.score);
-    const yaUsados = new Set();
-    const encontrados = [];
-    for (const { key, val } of candidatos) {
-        const deduKey = deduplicarPor === 'option_id' ? val.option_id : val.modifier_id;
-        if (!yaUsados.has(deduKey)) {
-            yaUsados.add(deduKey);
-            encontrados.push({ key, val });
-        }
-    }
-    return encontrados;
-}
-
-// 🥬 HELPER: Obtener TODOS los modificadores para una línea del pedido
-// Retorna también un Set de palabras-clave ya cubiertas por modifiers
-// para que el line_note no las duplique.
-function obtenerModificadoresLoyverse(textoCompleto, nombreProducto) {
-    if (!LOYVERSE_CONFIG || !LOYVERSE_CONFIG.modificadores) return { modifiers: [], yaEnModifier: new Set() };
-    
-    const mods = LOYVERSE_CONFIG.modificadores;
-    // Normalizar: minúsculas + sin acentos (azúcar → azucar, etc.)
-    const t = textoCompleto.toLowerCase()
-        .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-    const prodNorm = (nombreProducto || '').toLowerCase()
-        .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-    
-    console.log(`    🔬 textoNorm="${t}" | prod="${prodNorm}"`);
-    
-    const resultado   = [];   // [{modifier_id, modifier_option_id}, ...]
-    const yaEnModifier = new Set();  // palabras que ya van como modifier (no duplicar en line_note)
-    
-    // Helper: agrega al resultado y guarda la clave en yaEnModifier
-    function agregar(resultado_kv) {
-        if (!resultado_kv) return;
-        const { key, val } = resultado_kv;
-        resultado.push({ modifier_id: val.modifier_id, modifier_option_id: val.option_id });
-        if (key) yaEnModifier.add(key);
-        console.log(`    ✅ "${key}" → mod=${val.modifier_id.substring(0,8)}... opt=${val.option_id.substring(0,8)}...`);
-    }
-    
-    // 1. INGREDIENTES (verduras) ─────────────────────────────────────────────
-    // con todo, naturales, sin frijol, sin cebolla, sin jugo, dorado, semidorado...
-    console.log(`    🔬 [ingredientes]`);
-    const matchIng = buscarEnGrupo(mods.ingredientes, t);
-    matchIng ? agregar(matchIng) : console.log(`    ℹ️  ingredientes: sin match`);
-    
-    // 2. CARNE ───────────────────────────────────────────────────────────────
-    // orden/porcion/papa → carne_orden | combo → carne_simple | demás → carnes
-    // revuelto → múltiples carnes posibles (asada+adobada, asada+tripa, etc.)
-    // papa rellena usa el grupo "Carne orden" (5b6a49dc) en Loyverse, igual que las órdenes.
-    const esOrden = prodNorm.includes('orden') || prodNorm.includes('porcion') || prodNorm.includes('papa');
-    const esCombo = prodNorm.includes('combo');
-    const esRevuelto = prodNorm.includes('revuelt');
-    const grupoCarneNombre = esOrden ? 'carne_orden' : esCombo ? 'carne_simple' : 'carnes';
-    console.log(`    🔬 [carne → ${grupoCarneNombre}${esRevuelto ? ' (multi)' : ''}]`);
-    if (esRevuelto) {
-        // Productos revueltos: capturar TODAS las carnes mencionadas
-        const matchesCarnes = buscarTodosEnGrupo(mods[grupoCarneNombre], t, 'option_id');
-        if (matchesCarnes.length > 0) {
-            matchesCarnes.forEach(({ key, val }) => agregar({ key, val }));
-        } else {
-            console.log(`    ℹ️  ${grupoCarneNombre}: sin match`);
-        }
-    } else {
-        const matchCarne = buscarEnGrupo(mods[grupoCarneNombre], t);
-        matchCarne ? agregar(matchCarne) : console.log(`    ℹ️  ${grupoCarneNombre}: sin match`);
-    }
-    
-    // 3. TIPO DE COMBO ────────────────────────────────────────────────────────
-    // quesadilla y taco | planchada y taco | pellizcada y taco
-    if (esCombo) {
-        console.log(`    🔬 [combos]`);
-        const matchCombo = buscarEnGrupo(mods.combos, t);
-        matchCombo ? agregar(matchCombo) : console.log(`    ℹ️  combos: sin match`);
-    }
-    
-    // 4. BEBIDAS ──────────────────────────────────────────────────────────────
-    // 3 grupos independientes: hielo | tipo (azucar/light) | elige (cebada/jamaica litro)
-    // Un pedido puede usar varios: "Cebada sin hielo" → tipo-litro + sin-hielo
-    console.log(`    🔬 [bebidas]`);
-    const matchesBebida = buscarTodosEnGrupo(mods.bebidas, t);
-    if (matchesBebida.length > 0) {
-        matchesBebida.forEach(({ key, val }) => {
-            resultado.push({ modifier_id: val.modifier_id, modifier_option_id: val.option_id });
-            yaEnModifier.add(key);
-        });
-        console.log(`    ✅ bebidas: ${matchesBebida.length} modifier(s)`);
-    } else {
-        console.log(`    ℹ️  bebidas: sin match`);
-    }
-    
-    // 5. EXTRAS ───────────────────────────────────────────────────────────────
-    // tortilla dorada > tortilla | salsa verde | chile toreado | etc.
-    console.log(`    🔬 [extras]`);
-    const matchExtra = buscarEnGrupo(mods.extras, t);
-    matchExtra ? agregar(matchExtra) : console.log(`    ℹ️  extras: sin match`);
-    
-    // 6. POSTRES ──────────────────────────────────────────────────────────────
-    console.log(`    🔬 [postres]`);
-    const matchPostre = buscarEnGrupo(mods.postres, t);
-    matchPostre ? agregar(matchPostre) : console.log(`    ℹ️  postres: sin match`);
-    
-    console.log(`    🔬 TOTAL modifiers: ${resultado.length}`);
-    return { modifiers: resultado, yaEnModifier };
 }
 
 // 🗺️ MAPA DE PRODUCTOS (carga menu.csv con IDs)
@@ -365,6 +142,7 @@ function cargarMenuConIDs() {
         const idxVariantId = header.indexOf('VARIANT_ID');
         // Precio: buscar columna que empiece con "Precio"
         const idxPrecio = header.findIndex(h => h.startsWith('Precio'));
+        const idxCategoria = header.indexOf('Categoria');
         
         if (idxItemId === -1) {
             console.log('⚠️ El menu.csv NO tiene columna ITEM_ID. Ejecuta obtener_ids_loyverse.js primero');
@@ -392,7 +170,11 @@ function cargarMenuConIDs() {
                     id: itemId,
                     variant_id: variantId,
                     nombre: nombre,
-                    precio: precio
+                    precio: precio,
+                    // Para saber qué es de venta y qué es insumo (producto_menu.deVenta).
+                    // Sin la columna queda undefined y todo cuenta como de venta.
+                    categoria: idxCategoria === -1 ? undefined : (partes[idxCategoria] || '').trim(),
+                    variable: precioRaw === 'variable'
                 };
                 // Guardar con key normalizado para mejor matching
                 ITEMS_MAP[nombre.toLowerCase().trim()] = entrada;
@@ -407,6 +189,51 @@ function cargarMenuConIDs() {
 }
 
 cargarMenuConIDs();
+
+// 🎛️ Los modificadores y la nota de un renglón (modificadores_ticket.js), con la
+// configuración de Loyverse de este negocio.
+const filtrarModificadoresValidos = (modificadores, itemId) =>
+    modsTicket.filtrarModificadoresValidos(modificadores, itemId, ITEM_MODIFIERS);
+const obtenerModificadoresLoyverse = (textoCompleto, nombreProducto) =>
+    modsTicket.obtenerModificadoresLoyverse(textoCompleto, nombreProducto, LOYVERSE_CONFIG?.modificadores);
+
+// 🔍 Qué producto del menú es un nombre (producto_menu.js). No adivina por
+// parecido: si no hay uno solo que cuadre, queda sin resolver.
+const VOCABULARIO_MODS = productoMenu.vocabularioDe(LOYVERSE_CONFIG?.modificadores);
+
+/**
+ * @param {string} nombre  como lo escribió la IA
+ * @param {string} [mods]  lo que va entre paréntesis: completa un nombre corto
+ * @returns {{producto: object|null, como?: string, sobrante?: string, motivo?: string, opciones?: string[]}}
+ */
+function resolverProducto(nombre, mods = '') {
+    return productoMenu.resolver(ITEMS_MAP, nombre, mods, VOCABULARIO_MODS);
+}
+
+/**
+ * Las palabras que son una carne en este menú (asada, adobada, tripa…): las
+ * opciones de una palabra de los grupos de carne de Loyverse. "carne" no: es
+ * otra forma de decir asada.
+ */
+function carnesDelMenu() {
+    const carnes = new Set();
+    for (const grupo of ['carnes', 'carne_orden', 'carne_simple']) {
+        for (const clave of Object.keys(LOYVERSE_CONFIG?.modificadores?.[grupo] || {})) {
+            if (!clave.startsWith('_') && !/\s/.test(clave) && clave !== 'carne') carnes.add(normalizar(clave));
+        }
+    }
+    return carnes;
+}
+
+/** Las piezas que llevan carne en este menú (taco, quesadilla, planchada…). */
+function piezasDelMenu() {
+    return comboTicket.piezasDe(productoMenu.catalogo(ITEMS_MAP), carnesDelMenu());
+}
+
+/** El producto del menú, o null si el nombre no es de uno solo. */
+function buscarProducto(nombre, mods = '') {
+    return resolverProducto(nombre, mods).producto;
+}
 
 // El precio de menu.csv es solo el del arranque: el recibo tiene que salir con
 // el vigente de Loyverse (index.js llama esto al sincronizar). Devuelve los
@@ -586,170 +413,14 @@ function loyverseRequest(method, endpoint, data = null, retries = 3) {
     });
 }
 
-// 🔧 HELPER: Normalizar texto (quitar acentos, minúsculas, plural→singular)
-function normalizar(texto) {
-    return texto
-        .toLowerCase()
-        .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-        .replace(/tacos/g, 'taco')
-        .replace(/quesadillas/g, 'quesadilla')
-        .replace(/pellizcadas/g, 'pellizcada')
-        .replace(/planchadas/g, 'planchada')
-        .replace(/supremas/g, 'suprema')
-        .replace(/taquesos/g, 'taqueso')
-        .replace(/taquitos/g, 'taquito')
-        .replace(/combos/g, 'combo')
-        .replace(/porciones/g, 'porcion')
-        .replace(/tortillas/g, 'tortilla')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
-
-// 🥬 HELPER: Extraer instrucciones de verdura del texto (dentro de paréntesis o al final)
-function extraerVerduras(textoLinea) {
-    // Buscar contenido entre paréntesis: "(sin cebolla, con todo)"
-    const grupos = gruposEntreParentesis(textoLinea);
-    if (grupos.length) return grupos.join(', ');
-    // Buscar al final: "sin cebolla" o "con todo"
-    const matchFinal = textoLinea.match(/(con todo|sin frijol|sin cebolla|sin picante|sin jugo|puro jugo|naturales|sin verdura)/i);
-    if (matchFinal) return matchFinal[0];
-    return null;
-}
-
-// 🥬 HELPER: Resolver qué partes del texto de verduras/instrucciones van al line_note
-// Evalúa cada parte (separada por coma) individualmente:
-// - Si está cubierta por un modifier → se omite (ya está registrada en Loyverse)
-// - Si NO está cubierta → va al line_note como nota libre al cocinero
-// Esto permite capturar cualquier requisito específico del cliente ("sin sal", "bien doradita", etc.)
-function resolverLineNote(verduras, yaEnModifier) {
-    if (!verduras) return null;
-    // Conectores/preposiciones que no cuentan como "palabras significativas"
-    const CONECTORES = new Set(['y', 'e', 'o', 'con', 'de', 'la', 'el', 'los', 'las', 'un', 'una', 'sin', 'muy', 'bien']);
-    const partes = verduras.split(',').map(p => p.trim()).filter(Boolean);
-    const noCubiertas = partes.filter(parte => {
-        if (!parte) return false;
-        const pNorm = parte.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-        // Coincidencia exacta con un modifier → cubierta completamente
-        if ([...yaEnModifier].some(c => c && (pNorm === c || c === pNorm))) {
-            console.log(`  ℹ️  "${parte}" ya está en modifier — omitida del line_note`);
-            return false;
-        }
-        // Si TODAS las palabras significativas de la parte están cubiertas por modifiers → suprimir
-        // Ej: "asada y adobada" → palabras sig: ["asada","adobada"] → ambas en yaEnModifier → suprimir
-        // Ej: "tortilla bien dorada" → palabras sig: ["tortilla","dorada"] → "dorada" no está → conservar
-        const palabrasSig = pNorm.split(/\s+/).filter(w => w.length > 1 && !CONECTORES.has(w));
-        if (palabrasSig.length > 0) {
-            const todasCubiertas = palabrasSig.every(w =>
-                [...yaEnModifier].some(c => c && (c === w || c.includes(w) || w.includes(c)))
-            );
-            if (todasCubiertas) {
-                console.log(`  ℹ️  "${parte}" (palabras cubiertas por modifiers) — omitida del line_note`);
-                return false;
-            }
-        }
-        return true;
-    });
-    if (noCubiertas.length === 0) return null;
-    const resultado = noCubiertas.join(', ');
-    console.log(`  📝 line_note (libre): "${resultado}"`);
-    return resultado;
-}
-
-// 🔍 HELPER: Buscar el producto más similar en ITEMS_MAP (un solo paso de scoring)
-const PALABRAS_DE_RELLENO = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'con', 'y']);
-const palabrasClave = (texto) => [...new Set(normalizar(texto).split(/\s+/)
-    .filter(p => p && !PALABRAS_DE_RELLENO.has(p)))].sort().join(' ');
-
-/** El único producto del catálogo con las mismas palabras clave; null si no hay o hay dos. */
-function buscarPorMismasPalabras(nombreNorm) {
-    const buscadas = palabrasClave(nombreNorm);
-    if (!buscadas) return null;
-    let hallado = null;
-    for (const [key, item] of Object.entries(ITEMS_MAP)) {
-        if (palabrasClave(key) !== buscadas) continue;
-        // Cada producto está dos veces en el mapa (con y sin acentos): eso no es ambigüedad.
-        if (hallado && (hallado.id !== item.id || hallado.variant_id !== item.variant_id)) return null;
-        hallado = item;
-    }
-    return hallado;
-}
-
-function buscarProducto(nombreRaw) {
-    let nombreNorm = normalizar(nombreRaw);
-
-    // "suprema" se renombró a "pellizcada" en Loyverse y en menu.csv, pero el cliente
-    // (y a veces la IA por historial) todavía la pide como "suprema". Se corrige ANTES
-    // de buscar: si se dejara para el final, "suprema de tripa" caería en el item suelto
-    // "tripa" por match parcial en el paso 2 antes de llegar a los sinónimos.
-    if (nombreNorm.includes('suprema')) nombreNorm = nombreNorm.replace('suprema', 'pellizcada');
-
-    // 1. Match exacto directo
-    if (ITEMS_MAP[nombreNorm]) return ITEMS_MAP[nombreNorm];
-
-    // 1b. Las mismas palabras, sin contar "de"/"del" ni el orden. "Agua de
-    //     Jamaica Litro" (así lo escribe el ejemplo del prompt) es "Agua Jamaica
-    //     litro" ($32); sin este paso ganaba "Agua" a secas ($0, precio abierto)
-    //     porque su nombre cabe completo adentro del pedido (paso 2), y la
-    //     cuenta y el ticket quedaban sin el precio de la bebida.
-    const porPalabras = buscarPorMismasPalabras(nombreNorm);
-    if (porPalabras) return porPalabras;
-
-    // 2. Un solo recorrido con scoring
-    let mejorMatch = null;
-    let mejorScore = 0;
-    
-    for (const [key, item] of Object.entries(ITEMS_MAP)) {
-        const keyNorm = normalizar(key);
-        let score = 0;
-        
-        // Exacto normalizado (máxima prioridad)
-        if (nombreNorm === keyNorm) {
-            return item; // Retorno inmediato
-        }
-        
-        // Inclusión bidireccional
-        if (keyNorm.includes(nombreNorm)) {
-            score = 200 + nombreNorm.length;
-        } else if (nombreNorm.includes(keyNorm)) {
-            score = 150 + keyNorm.length;
-        } else {
-            // Palabras en común
-            const palabrasNombre = nombreNorm.split(' ').filter(p => p.length > 2);
-            const palabrasKey = keyNorm.split(' ').filter(p => p.length > 2);
-            const enComun = palabrasNombre.filter(p => palabrasKey.includes(p)).length;
-            const puntaje = enComun / Math.max(palabrasKey.length, 1);
-            
-            if (enComun >= 2 && puntaje >= 0.5) {
-                score = 100 * puntaje + enComun;
-            }
-        }
-        
-        if (score > mejorScore) {
-            mejorScore = score;
-            mejorMatch = item;
-        }
-    }
-    
-    if (mejorMatch) return mejorMatch;
-    
-    // 3. Sinónimos como último recurso (nombre que dice el cliente → nombre en menu.csv)
-    const SINONIMOS = {
-        'quesadilla de maiz': 'planchada',
-        'orden': 'orden',
-    };
-    
-    for (const [sinonimo, reemplazo] of Object.entries(SINONIMOS)) {
-        if (nombreNorm.includes(sinonimo)) {
-            const nombreCorregido = nombreNorm.replace(sinonimo, reemplazo);
-            for (const [key, item] of Object.entries(ITEMS_MAP)) {
-                if (normalizar(key).includes(nombreCorregido) || nombreCorregido.includes(normalizar(key))) {
-                    return item;
-                }
-            }
-        }
-    }
-    
-    return null;
+// Lo que no se pudo cobrar como producto va escrito en la nota del ticket, al
+// final (tacos-api clasifica el canal por el principio de la nota): hasta el
+// 8-dic-2026 ese renglón se quitaba sin avisar y nadie lo cocinaba.
+const NOTA_RENGLON_MAX = 70;
+function notaSinResolver(sinResolver) {
+    if (!sinResolver || !sinResolver.length) return '';
+    return ` | REVISAR, NO ESTA EN EL MENU: ${sinResolver
+        .map(x => `${x.cantidad} ${x.texto}`.slice(0, NOTA_RENGLON_MAX)).join('; ')}`;
 }
 
 // 🛒 FUNCIÓN PRINCIPAL: Crear orden en Loyverse
@@ -831,6 +502,9 @@ async function crearOrdenEnLoyverse(pedidoTexto, nombreCliente, numeroCliente, v
         }
         
         const lineItems = [];
+        // Renglones cuyo producto no es del menú: no se cocinan solos, pero tampoco
+        // se pierden callados (van en la nota del ticket y quien llama avisa).
+        const sinResolver = [];
         let totalPedido = 0;
         
         // Log de diagnóstico: ver exactamente qué líneas se van a procesar
@@ -851,20 +525,33 @@ async function crearOrdenEnLoyverse(pedidoTexto, nombreCliente, numeroCliente, v
                 lineaLower.includes('entrega') || lineaLower.includes('gracias')) continue;
             
             const cantidad = parseInt(match[1]);
-            const textoCompleto = match[2].trim();
+            let textoCompleto = match[2].trim();
             
             // Separar nombre del producto de instrucciones de verdura
             // Buscar donde empiezan los paréntesis o instrucciones
             const idxParen = textoCompleto.indexOf('(');
-            const nombreProducto = idxParen > -1
+            let nombreProducto = idxParen > -1
                 ? textoCompleto.substring(0, idxParen).trim()
                 : textoCompleto.replace(/\s*(con todo|sin frijol|sin cebolla|sin picante|sin jugo|puro jugo|naturales|sin verdura).*/i, '').trim();
             
+            // Buscar el producto en el menú. Lo del paréntesis completa un nombre
+            // corto ("Planchada (asada, con todo)"); nunca se adivina por parecido.
+            const resuelto = resolverProducto(nombreProducto, gruposEntreParentesis(textoCompleto).join(', '));
+            const productoEncontrado = resuelto.producto;
+            if (productoEncontrado && resuelto.como !== 'exacto' && resuelto.como !== 'mismas_palabras') {
+                // De aquí en adelante el renglón lleva el nombre del menú, y lo que
+                // sobraba del nombre ("Orden de tripa") va con las instrucciones.
+                let resto = textoCompleto.slice(textoCompleto.indexOf(nombreProducto) + nombreProducto.length).trim();
+                if (resuelto.sobrante) {
+                    resto = resto.startsWith('(') ? `(${resuelto.sobrante}, ${resto.slice(1)}` : `(${resuelto.sobrante}) ${resto}`.trim();
+                }
+                console.log(`  🔎 "${nombreProducto}" es "${productoEncontrado.nombre}" (${resuelto.como})`);
+                nombreProducto = productoEncontrado.nombre;
+                textoCompleto = `${nombreProducto} ${resto}`.trim();
+            }
+            
             // Extraer instrucciones de verdura
             const verduras = extraerVerduras(textoCompleto);
-            
-            // Buscar producto en mapa
-            const productoEncontrado = buscarProducto(nombreProducto);
             
             console.log(`  🔍 Línea: "${linea.trim()}" → producto: "${nombreProducto}"`);
             if (productoEncontrado) {
@@ -875,42 +562,17 @@ async function crearOrdenEnLoyverse(pedidoTexto, nombreCliente, numeroCliente, v
                 let lineNote = null;
                 
                 if (esComboProducto) {
-                    // 🎛️ COMBOS: Detectar si las instrucciones son uniformes o mixtas
-                    // Uniforme: "Combo del Amor (Planchada y taco, asada, con todo)" → modifiers
-                    // Mixto: "Combo del Amor (Planchada sin frijol, taco natural)" → line_note
-                    const gruposParen = gruposEntreParentesis(textoCompleto);
-                    const instrucciones = (gruposParen[0] || '').toLowerCase();
-                    
-                    // Contar instrucciones de verdura distintas
-                    const verdurasKeys = ['con todo', 'sin frijol', 'sin cebolla', 'sin picante', 'sin jugo', 'puro jugo', 'naturales', 'natural', 'sin verdura'];
-                    const verdurasEncontradas = verdurasKeys.filter(v => instrucciones.includes(v));
-
-                    // Detectar si hay múltiples carnes distintas (combinación especial por pieza)
-                    // Ej: "quesadillita de adobada y taquito de asada" → esMixto
-                    const carneKeys = ['asada', 'adobada', 'pastor', 'cabeza', 'tripa', 'chorizo', 'suadero', 'birria', 'lengua', 'arrachera', 'machaca'];
-                    const carnesEncontradas = carneKeys.filter(c => instrucciones.includes(c));
-
-                    const esMixto = verdurasEncontradas.length >= 2 || carnesEncontradas.length >= 2;
-                    
-                    if (esMixto) {
-                        // MIXTO: cada producto del combo lleva instrucciones distintas → todo a line_note
-                        if (gruposParen.length) {
-                            lineNote = gruposParen.join(' | ');
-                        } else if (verduras) {
-                            lineNote = verduras;
-                        }
-                        console.log(`  📦 Combo MIXTO → sin modifiers, line_note: "${lineNote || ''}"`);
-                    } else {
-                        // UNIFORME: misma instrucción para todo el combo → usar modifiers normal
-                        const resultado_mods = obtenerModificadoresLoyverse(textoCompleto, nombreProducto);
-                        modificadores = resultado_mods.modifiers;
-                        const yaEnModifier = resultado_mods.yaEnModifier;
-                        
-                        if (verduras) {
-                            lineNote = resolverLineNote(verduras, yaEnModifier);
-                        }
-                        console.log(`  📦 Combo UNIFORME → ${modificadores.length} modifier(s), note: "${lineNote || ''}"`);
-                    }
+                    // 🎛️ COMBOS: lo que es para todo el combo va como modificador
+                    // y lo repartido por pieza a la nota (combo_ticket.js).
+                    const renglon = comboTicket.armar(nombreProducto, textoCompleto, {
+                        mods: LOYVERSE_CONFIG?.modificadores,
+                        piezas: piezasDelMenu(),
+                        carnes: carnesDelMenu(),
+                        filtrar: (lista) => filtrarModificadoresValidos(lista, productoEncontrado.id),
+                    });
+                    modificadores = renglon.modificadores;
+                    lineNote = renglon.nota;
+                    console.log(`  📦 Combo → ${modificadores.length} modifier(s), note: "${lineNote || ''}"`);
                 } else {
                     // 🎛️ PRODUCTOS NORMALES: Usar modificadores vía API Loyverse
                     // Extraer instrucciones custom ANTES de buscar modifiers para evitar falsos matches
@@ -1024,7 +686,9 @@ async function crearOrdenEnLoyverse(pedidoTexto, nombreCliente, numeroCliente, v
                 totalPedido += precioTotal;
                 console.log(`  ✅ ${cantidad}x ${productoEncontrado.nombre} | mods=${modificadores.length} | note="${lineNote||''}" | $${precioTotal}`);
             } else {
-                console.log(`  ⚠️ Sin match: "${nombreProducto}"`);
+                console.log(`  ⚠️ Sin match: "${nombreProducto}" (${resuelto.motivo})`);
+                sinResolver.push({ cantidad, nombre: nombreProducto, texto: textoCompleto,
+                    motivo: resuelto.motivo, opciones: resuelto.opciones || [] });
             }
         }
         
@@ -1129,7 +793,7 @@ async function crearOrdenEnLoyverse(pedidoTexto, nombreCliente, numeroCliente, v
             dining_option: diningOption,
             // Empieza con el tipo a propósito: tacos-api clasifica el canal por
             // el principio de la nota (resolverCanal).
-            note: `${prueba ? `${NOTA_PRUEBA} | ` : ''}${diningOption} | WA ${numeroCliente}${adicionalDe ? ` | ADICIONAL DEL #${adicionalDe}` : ''}${pagaConNota}${notaEmpaque(pedidoTexto)}`,
+            note: `${prueba ? `${NOTA_PRUEBA} | ` : ''}${diningOption} | WA ${numeroCliente}${adicionalDe ? ` | ADICIONAL DEL #${adicionalDe}` : ''}${pagaConNota}${notaEmpaque(pedidoTexto)}${notaSinResolver(sinResolver)}`,
             receipt_email: null,
             pos_device_id: POS_DEVICE_ID || undefined,
             customer_id: clienteId
@@ -1175,6 +839,8 @@ async function crearOrdenEnLoyverse(pedidoTexto, nombreCliente, numeroCliente, v
             receipt_id: receiptId,
             total: totalPedido,
             items_count: lineItems.length,
+            // Lo que no entró como producto (va en la nota): quien llama avisa al admin.
+            sin_resolver: sinResolver,
             status: 'PENDIENTE',
             recibo: textoRecibo
         };
@@ -1333,6 +999,8 @@ module.exports = {
     actualizarPrecios,
     // Expuestos para tests:
     buscarProducto,
+    resolverProducto,
+    carnesDelMenu,
     extraerVerduras,
     normalizar,
     detectarDomicilio,

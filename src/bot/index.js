@@ -29,8 +29,12 @@ const { construirChatId, resolverTelefono } = require('./chat_id');
 const { crearVigilante, FALLOS_PARA_RENDIRSE } = require('./vigilante_chrome');
 const { descargarMediaConReintentos, MEDIA_MAX_INTENTOS } = require('./descargar_media');
 const { crearLlamadaConRespaldos, leerListaModelos } = require('./cadena_modelos');
+const { crearDisyuntor } = require('./disyuntor_modelos');
+const cacheExplicita = require('./cache_explicita');
 const { admiteThinkingLevel, thinkingConfigPara, NIVEL_RAZONAMIENTO } = require('../utilidades/config_gemini');
 const { decidirFromMeNoReconocido, WARMUP_POST_ARRANQUE_S } = require('./deteccion_pausa');
+const { instalarEnviosPropios } = require('./envios_propios');
+const respuestaVoz = require('./respuesta_voz');
 const ubicacionGuardada = require('./ubicacion_guardada');
 const { crearApiUbicaciones } = require('./api_ubicaciones');
 const { crearEnviarArchivo } = require('./enviar_archivo');
@@ -38,11 +42,17 @@ const { resolverLidAPhone, esTelefonoPlausible } = require('./lid_phone');
 const envio          = require('./envio');
 const { crearDistanciaEnvio, kmEnLineaRecta, FACTOR_SIN_RUTA } = require('./distancia_envio');
 const capturaTransf  = require('./captura_transferencia');
+const documentoAdjunto = require('./documento_adjunto');
+const validarTransf    = require('./validar_transferencia');
+const { crearValidacionesDb } = require('../datos/validaciones_transferencia_db');
+const { crearClienteCep } = require('../integraciones/cep_banxico');
+const { crearLectorComprobante } = require('./comprobante_datos');
 const cobroCodi      = require('./cobro_codi');
 const modoPruebaMod  = require('./modo_prueba');
 const modoPrueba     = modoPruebaMod.crearModoPrueba();
 const cuenta         = require('./cuenta');
 const cuentaEscrita  = require('./cuenta_escrita');
+const pedidoEscrito  = require('./pedido_escrito');
 const descuentos     = require('./descuentos');
 const pedidoAdicional = require('./pedido_adicional');
 const { crearServicioAdicional } = require('./servicio_adicional');
@@ -55,6 +65,7 @@ const { crearAvisoLlamadaPerdida } = require('./llamada_perdida');
 const { crearEscuchaLlamadas } = require('./escucha_llamadas');
 const cita           = require('./cita');
 const turnoEnCurso   = require('./turno_en_curso');
+const { crearVentana } = require('./ventana_mensajes');
 const pinSesion      = require('./pin_sesion');
 const limpiezaSalida = require('./limpieza_salida');
 const transferenciaSinPedido = require('./transferencia_sin_pedido');
@@ -123,7 +134,8 @@ const NUMEROS_TEST = new Set(NUMEROS_TEST_RAW.flatMap(n => [`${n}@c.us`, `${n}@l
 
 console.log(`👮 Administradores: ${NUMERO_ADMIN_RAW.join(', ')} (${NUMERO_ADMIN_RAW.length} total)`);
 
-const TIEMPO_ESPERA = 15000;
+// Los mensajes de un cliente se juntan 15 s desde el primero (ventana_mensajes.js).
+const ventanaMensajes = crearVentana();
 // Lo que se le espera a cada modelo de la IA vive en cadena_modelos.js.
 
 // 🕐 ZONA HORARIA: GMT-7 (Culiacán/Hermosillo) — forzada en todo el bot
@@ -435,7 +447,7 @@ const MODEL_FALLBACK = process.env.GEMINI_MODEL_FALLBACK || 'gemini-4-hydrogen';
 const MODEL_FALLBACK_503 = process.env.GEMINI_MODEL_FALLBACK_503 || 'gemini-4-hydrogen';
 // Respaldos en orden, separados por coma (GEMINI_MODELOS_RESPALDO). Si viene, manda
 // sobre los dos de arriba en el chat: principal y luego cada uno en su orden, 30 s a
-// cada uno. Desde el 7-dic-2026: 3.1-flash-lite, hydrogen y carbon (ver cadena_modelos.js).
+// cada uno. Desde el 9-dic-2026: hydrogen, 3.1-flash-lite y carbon (ver cadena_modelos.js).
 const MODELOS_RESPALDO = leerListaModelos(process.env.GEMINI_MODELOS_RESPALDO);
 
 // Gemini 2.5 Flash incluye partes con thought:true en la respuesta; el SDK v0.24 no las filtra.
@@ -489,7 +501,7 @@ function buildSchemaAndConfig() {
             orden: {
                 type: Type.OBJECT,
                 nullable: true,
-                description: 'Datos estructurados de la orden. null a menos que orden_confirmada sea true.',
+                description: 'Datos estructurados de la orden. OBLIGATORIO (nunca null) cuando orden_confirmada es true: de "items" salen los renglones de [PEDIDO], el ticket y el cobro. null en los demás mensajes.',
                 properties: {
                     items: {
                         type: Type.ARRAY,
@@ -571,7 +583,10 @@ function buildSchemaAndConfig() {
                 description: 'true SOLO en los turnos de un PEDIDO ADICIONAL (<pedido_adicional>): lo que el cliente agrega a un pedido ya confirmado, su cuenta y su ORDEN CONFIRMADA.'
             }
         },
-        required: ['texto', 'orden_confirmada', 'pedir_humano']
+        // "orden" va siempre (aunque sea null): desde que la IA escribe [PEDIDO] en
+        // vez de los renglones, un modelo chico se saltaba el campo al confirmar
+        // (5 de 60 confirmaciones de prueba con gemini-3.1-flash-lite, 8-dic-2026) y no había pedido que escribir.
+        required: ['texto', 'orden_confirmada', 'orden', 'pedir_humano']
     };
 
     // Sin temperature/topP/topK: Google los dio de baja (ver config_gemini.js).
@@ -583,13 +598,28 @@ function buildSchemaAndConfig() {
     };
 }
 
-// Instrucciones completas como system instruction (caché de Gemini)
+// Instrucciones completas como system instruction. El modelo principal las toma
+// de la caché explícita (ver cacheInstrucciones, abajo); los respaldos las reciben
+// en cada llamada.
 const SYSTEM_INSTRUCTION =
     'Responde SIEMPRE en JSON con la estructura {texto, orden_confirmada, orden, cuenta, estado_delta, pedir_humano, pedido_adicional}.\n\n' +
     instrucciones +
     // Al final, para que mande sobre las secciones de instrucciones.txt que
-    // todavía piden sumar (ver cuenta_escrita.js).
-    cuentaEscrita.INSTRUCCION;
+    // todavía piden sumar (ver cuenta_escrita.js) o escribir los renglones de
+    // la ORDEN CONFIRMADA (ver pedido_escrito.js).
+    cuentaEscrita.INSTRUCCION +
+    pedidoEscrito.INSTRUCCION;
+
+// Caché explícita de esas instrucciones para el modelo principal: se suben una
+// vez a Google y cada llamada manda solo su nombre (cache_explicita.js). Si la
+// caché falla, la llamada sale con las instrucciones completas, como antes.
+const cacheInstrucciones = cacheExplicita.crearCacheExplicita({
+    cliente: () => ai,
+    modelo: MODEL_PRINCIPAL,
+    instruccion: SYSTEM_INSTRUCTION,
+    activa: cacheExplicita.leerActiva(process.env.GEMINI_CACHE_EXPLICITA),
+    avisar: (mensaje) => { notificarAdmin(mensaje).catch(() => {}); },
+});
 
 // Función helper que reemplaza a model.generateContent() — pasa modelo y config por llamada (SDK nuevo)
 async function llamarModelo(contenido, modelo = MODEL_PRINCIPAL) {
@@ -606,19 +636,19 @@ async function llamarModelo(contenido, modelo = MODEL_PRINCIPAL) {
     // respaldo también lo lleva: sin él piensa a su gusto y tarda 8-17 s en vez de 2.
     const { thinkingConfig, ...configSinThinking } = generationConfig;
     const configFinal = admiteThinkingLevel(modelo) ? generationConfig : configSinThinking;
-    return ai.models.generateContent({
+    const pedir = (nombreCache) => ai.models.generateContent({
         model: modelo,
         contents,
-        config: {
-            ...configFinal,
-            systemInstruction: SYSTEM_INSTRUCTION,
-        },
+        config: cacheExplicita.configDeLlamada(configFinal, SYSTEM_INSTRUCTION, nombreCache),
     });
+    // La caché es de un solo modelo: los respaldos mandan las instrucciones completas.
+    return modelo === MODEL_PRINCIPAL ? cacheInstrucciones.conCache(pedir) : pedir(null);
 }
 
 // Le pregunta a la IA con el principal y luego los respaldos: la lista del .env en su
-// orden o, sin lista, el respaldo que toca según la falla (503 o timeout) y el otro.
-// Ver cadena_modelos.js.
+// orden, en carrera escalonada y saltando a los modelos que el disyuntor tiene en
+// pausa, o, sin lista, el respaldo que toca según la falla (503 o timeout) y el otro.
+// Ver cadena_modelos.js y disyuntor_modelos.js.
 const conversacionesFallback = new Map(); // memKey → modelo en que quedó la conversación tras un timeout/503
 const llamarModeloConFallback = crearLlamadaConRespaldos({
     llamarModelo,
@@ -627,6 +657,7 @@ const llamarModeloConFallback = crearLlamadaConRespaldos({
     respaldo503: MODEL_FALLBACK_503,
     respaldos: MODELOS_RESPALDO,
     fijos: conversacionesFallback,
+    disyuntor: crearDisyuntor(),
 });
 
 // Modelo para tareas internas (pre-clasificador de inyección, perfiles de cliente).
@@ -919,6 +950,9 @@ function pushMensajeBot(msg) {
     mensajesDelBot.push(msg);
     while (mensajesDelBot.length > MAX_MENSAJES_BOT) mensajesDelBot.shift();
 }
+// Todo lo que este proceso manda (IA, cola de entregas de tacos-api/página/repartidor,
+// avisos, promociones) queda anotado como del bot ANTES de salir: su eco no pausa el chat.
+instalarEnviosPropios(client, { registrarTexto: pushMensajeBot, marcarEnvio: marcarEnvioBot });
 const MENSAJE_HUMANO = "⏳ Un momento por favor, te atenderá un compañero enseguida. 👤";
 
 // Límite máximo de chars por conversación en memoria
@@ -1078,7 +1112,6 @@ const ordenesRecientes = new Map();
 const gpsCliente = {};              // memKey → {lat, lon, dist, tipo} — último GPS conocido por cliente
 
 async function notificarAdmin(mensaje) {
-    pushMensajeBot(mensaje);
     for (const admin of NUMEROS_ADMIN_WA) {
         try { await client.sendMessage(admin, mensaje); } catch (e) {}
     }
@@ -1104,6 +1137,50 @@ const adicional = crearServicioAdicional({
 });
 // ⏱️ En cuánto estará el pedido, según la pantalla de cocina (ver tiempo_estimado.js).
 const tiempoEstimado = crearTiempoEstimado({ apiUrl: TACOS_API_URL, apiToken: TACOS_API_TOKEN, log: { error: logError } });
+
+// 🔎 Con la captura de la transferencia no se dice «recibida» hasta verla en el
+// CEP de Banxico (validar_transferencia.js, Antonio 12-dic-2026). CEP_VALIDAR=apagado
+// regresa al flujo de antes.
+let validacionesDb = null;
+try { validacionesDb = crearValidacionesDb(memDb.db); }
+catch (e) { logError('❌ Error abriendo la tabla de validaciones de transferencia:', e.message); }
+const LECTOR_COMPROBANTE_TIMEOUT_MS = 30000;
+const validador = validarTransf.crearValidadorTransferencias({
+    db: validacionesDb,
+    cep: crearClienteCep({ log: { error: logError } }),
+    lector: crearLectorComprobante({
+        // El principal y, si truena, el primer respaldo.
+        generar: async (contents, config) => {
+            let ultimo;
+            for (const modelo of [MODEL_PRINCIPAL, ...MODELOS_RESPALDO.slice(0, 1)]) {
+                try {
+                    const r = await conTimeout(ai.models.generateContent({
+                        model: modelo, contents, config: { ...config, thinkingConfig: thinkingConfigPara(modelo) },
+                    }), LECTOR_COMPROBANTE_TIMEOUT_MS, 'Timeout leyendo el comprobante');
+                    return r.text;
+                } catch (e) { ultimo = e; }
+            }
+            throw ultimo;
+        },
+        log: { error: logError },
+    }),
+    clabe: String(process.env.BANCO_CLABE || '').replace(/\D/g, ''),
+    activo: process.env.CEP_VALIDAR !== 'apagado' && !!TACOS_API_TOKEN,
+    enviarCliente: async (v, texto) => {
+        if (typeof historial[v.memKey] !== 'string') historial[v.memKey] = '';
+        historial[v.memKey] += `Bot: ${texto}\n`;
+        guardarMemoria(v.memKey);
+        await enviarConRetry(client, v.chatId, texto, { linkPreview: false });
+    },
+    cocinar: (receipts) => {
+        for (const r of receipts) {
+            mandarAImprimir(r).catch(err => console.error(`❌ No se pudo encolar el #${r} para imprimir:`, err.message));
+        }
+    },
+    tiempoAlPagar: (memKey) => tiempoEstimado.alPagar(memKey),
+    avisarAdmin: (texto) => notificarAdmin(texto),
+});
+let validacionesReanudadas = false;
 
 /**
  * Manda el recibo a la cola de impresión.
@@ -1627,6 +1704,11 @@ const bootTimeout = setTimeout(() => {
 
 client.on('ready', async () => {
     _waReady = true;
+    // 🔎 Lo que esperaba a Banxico cuando se apagó el bot va a la cocina (validar_transferencia.js).
+    if (!validacionesReanudadas) {
+        validacionesReanudadas = true;
+        validador.reanudarPendientes().catch(e => logError('❌ Reanudando validaciones de transferencia:', e.message));
+    }
     _lastQR = null;
     _qrNotificado = false;
     clearTimeout(bootTimeout); // Conexión exitosa — cancelar el watchdog
@@ -1749,7 +1831,6 @@ client.on('ready', async () => {
                             historial[memKeyCola] += `Bot: ${item.mensaje}\n`;
                             guardarMemoria(memKeyCola);
                         }
-                        pushMensajeBot(item.mensaje);
                     }
                 }
             } catch (itemErr) {
@@ -1794,7 +1875,6 @@ client.on('qr', (qr) => {
 const avisoLlamada = crearAvisoLlamadaPerdida({
     releer: (m) => client.getMessageById(m.id._serialized),
     enviar: async (chatId, texto) => {
-        pushMensajeBot(texto);
         await enviarConRetry(client, chatId, texto);
     },
     estaAbierto,
@@ -1814,6 +1894,8 @@ const escuchaLlamadas = crearEscuchaLlamadas({
 });
 
 client.on('message_create', async msg => {
+    // La ventana de 15 s cuenta desde aquí, antes de bajar fotos o audios.
+    const llegada = Date.now();
     // 🩹 PARCHE @lid: para chats @lid, WhatsApp Web actual serializa el id del mensaje
     // sin la propiedad "_serialized" que whatsapp-web.js espera (llega como "$1" en su lugar).
     // Sin esto, cualquier método de la librería que dependa de _serialized falla en silencio
@@ -1926,8 +2008,11 @@ client.on('message_create', async msg => {
     // Ignorar tipos que no son interacción real del cliente
     const TIPOS_IGNORADOS = ['notification', 'notification_template', 'e2e_notification',
         'call_log', 'protocol', 'revoked', 'unknown',
-        'video', 'document', 'vcard', 'multi_vcard'];
+        'video', 'vcard', 'multi_vcard'];
     if (TIPOS_IGNORADOS.includes(msg.type)) return;
+    // De los documentos solo se leen PDF e imágenes: hay bancos que mandan así el
+    // comprobante de la transferencia (documento_adjunto.js, ticket 5216).
+    if (msg.type === 'document' && !documentoAdjunto.seLee(msg)) return;
 
     // 🎁 Difusión pendiente: si este cliente no recibió el mensaje GRACIAS10, enviárselo ahora
     if (difusionPendiente.has(memKey) && new Date() < FECHA_EXPIRACION_DESCUENTO) {
@@ -1957,7 +2042,6 @@ client.on('message_create', async msg => {
             historial[mkPrueba] += `Cliente: ${msg.body}\nBot: ${modoPruebaMod.BIENVENIDA}\n`;
             ultimaActividad[mkPrueba] = ultimoMensaje[mkPrueba] = ahoraP;
             guardarMemoria(mkPrueba);
-            pushMensajeBot(modoPruebaMod.BIENVENIDA);
             await client.sendMessage(chatId, modoPruebaMod.BIENVENIDA);
             console.log(`🧪 Modo prueba del hackatón activado para ${chatId}`);
             notificarAdmin(`🧪 Alguien activó el modo prueba del Hackatón (${chatId}). Sus pedidos NO se cocinan.`).catch(() => {});
@@ -1977,7 +2061,6 @@ client.on('message_create', async msg => {
             getMensajeCerrado._cooldown[chatId] = ahora;
             const msgCerrado = getMensajeCerrado();
             try {
-                pushMensajeBot(msgCerrado);
                 await client.sendMessage(chatId, msgCerrado);
                 await msg.react('🔒');
             } catch(e) {}
@@ -2006,6 +2089,7 @@ client.on('message_create', async msg => {
     try { await msg.react('👀'); } catch (e) { console.error('⚠️ react 👀 falló:', e.message); }
 
     if (temporizadores[chatId]) clearTimeout(temporizadores[chatId]);
+    const fichaVentana = ventanaMensajes.llego(chatId, llegada);
     if (!buzon[chatId]) buzon[chatId] = { texto: "", info: "", nombre: "Cliente", imagen: null };
     if (turnosConIA.llegoOtro(chatId)) {
         console.log(`✋ [${chatId}] escribió mientras la IA pensaba: se contesta todo junto`);
@@ -2186,7 +2270,7 @@ client.on('message_create', async msg => {
             }
         }
 
-        // SOPORTE DE MEDIOS (imagen / sticker / nota de voz / audio) — excluir ubicaciones y productos del catálogo
+        // SOPORTE DE MEDIOS (imagen / sticker / nota de voz / audio / PDF) — excluir ubicaciones y productos del catálogo
         // Los productos compartidos traen thumbnail como hasMedia, pero se procesan abajo como type === 'product'
         if (msg.hasMedia && msg.type !== 'location' && msg.type !== 'live_location' && msg.type !== 'product') {
             // downloadMedia() puede colgarse indefinidamente sin lanzar error (bug conocido de
@@ -2203,6 +2287,7 @@ client.on('message_create', async msg => {
                 const esSticker = msg.type === 'sticker';
                 const esAudio = msg.type === 'ptt' || msg.type === 'audio' || media.mimetype.includes('audio');
                 const esImagen = media.mimetype.includes('image');
+                const esPdf = documentoAdjunto.esPdf(media.mimetype);
 
                 if (esAudio) {
                     buzon[chatId].texto += " [NOTA DE VOZ]";
@@ -2222,6 +2307,14 @@ client.on('message_create', async msg => {
                         inlineData: { data: media.data, mimeType: media.mimetype }
                     };
                     buzon[chatId].info += `\n📸 INSTRUCCIÓN: Analiza la imagen. Si es una captura de Google Maps o muestra una dirección, NO la uses para el domicilio: la ubicación solo se toma del pin de WhatsApp, así que pídeselo.`;
+                } else if (esPdf) {
+                    // Comprobante de transferencia en PDF (documento_adjunto.js): Gemini lee PDF directo.
+                    buzon[chatId].texto += ` ${documentoAdjunto.ETIQUETA_PDF}`;
+                    buzon[chatId].imagen = {
+                        inlineData: { data: media.data, mimeType: 'application/pdf' }
+                    };
+                    buzon[chatId].info += documentoAdjunto.instruccionPdf(media.filename || msg._data?.filename);
+                    console.log(`📄 [${chatId}] PDF adjunto: ${media.filename || msg._data?.filename || '(sin nombre)'}`);
                 }
             }
         }
@@ -2308,7 +2401,8 @@ client.on('message_create', async msg => {
         buzon[chatId].nombre = contacto.name || contacto.pushname || "Cliente";
     } catch (e) {}
 
-    console.log(`⏳ ${buzon[chatId].nombre}...`);
+    ventanaMensajes.listo(chatId, fichaVentana);
+    console.log(`⏳ ${buzon[chatId].nombre}... va a la IA en ${Math.ceil(ventanaMensajes.falta(chatId, Date.now()) / 1000)} s`);
 
     // 🔍 Lanzar clasificador de inyección YA, en paralelo al buffer de 15s.
     // Para cuando el buffer expire (~15s), la respuesta del clasificador (~1-2s) ya está lista.
@@ -2324,7 +2418,13 @@ client.on('message_create', async msg => {
         delete promesasInyeccion[chatId];
     }
 
-    temporizadores[chatId] = setTimeout(async () => {
+    // Un solo temporizador por chat: el del último mensaje que quedó listo.
+    if (temporizadores[chatId]) clearTimeout(temporizadores[chatId]);
+    const alVencer = async () => {
+        // Otro mensaje de este chat se sigue preparando (foto, audio): se le espera.
+        const espera = ventanaMensajes.falta(chatId, Date.now());
+        if (espera > 0) { temporizadores[chatId] = setTimeout(alVencer, espera); return; }
+        ventanaMensajes.solto(chatId);
         if (!buzon[chatId]) return;
 
         // El chat pudo pausarse durante los ~15s del buffer (p.ej. un humano tomó la
@@ -2415,7 +2515,6 @@ client.on('message_create', async msg => {
                 if (inyeccion) {
                     logInfo(`🛡️ Prompt injection detectada de ${nombreFull} (${chatId}): "${textoFull.slice(0, 100)}"`);
                     if (chat) try { await chat.clearState(); } catch (e) {}
-                    pushMensajeBot('Solo puedo ayudarte con tu pedido 🌮');
                     await client.sendMessage(chatId, 'Solo puedo ayudarte con tu pedido 🌮');
                     try {
                         await notificarAdmin(
@@ -2530,7 +2629,9 @@ client.on('message_create', async msg => {
                 : bloqueEnvio;
 
             const bloquePrueba = modoPrueba.activo(chatId, historial[memKey]) ? ` | ${modoPruebaMod.CONTEXTO_IA}` : '';
-            const datoInterno = `--- DATO INTERNO --- ${contextoTemporal}${bloquePrueba} | Nombre del contacto: "${nombreFull}"${numEnNombre ? '' : ' (SOLO PARA ENVÍO)'}.${bloqueEnvioTurno ? ` | ${bloqueEnvioTurno}` : ''} | ${descuentoInfo} | ${promoEnvioInfo}${bloqueAdicional ? ` | ${bloqueAdicional}` : ''}${bloqueEstadoEntrega ? ` | ${bloqueEstadoEntrega}` : ''}`;
+            // 🔎 Si su transferencia se está validando o no se ha reflejado, que la IA no diga «recibida».
+            const bloqueTransferencia = validarTransf.bloqueDatoInterno(validador.activa(memKey));
+            const datoInterno = `--- DATO INTERNO --- ${contextoTemporal}${bloquePrueba} | Nombre del contacto: "${nombreFull}"${numEnNombre ? '' : ' (SOLO PARA ENVÍO)'}.${bloqueEnvioTurno ? ` | ${bloqueEnvioTurno}` : ''} | ${descuentoInfo} | ${promoEnvioInfo}${bloqueAdicional ? ` | ${bloqueAdicional}` : ''}${bloqueEstadoEntrega ? ` | ${bloqueEstadoEntrega}` : ''}${bloqueTransferencia ? ` | ${bloqueTransferencia}` : ''}`;
             const gpsRecordatorio = (!yaHayGpsEnInfo && gpsGuardado)
                 ? `\n🚨 GPS VIGENTE DEL CLIENTE (usar este, ignorar coordenadas anteriores en el historial): Coordenadas ${gpsGuardado.lat},${gpsGuardado.lon}. Distancia al negocio: ${gpsGuardado.dist} km. El costo que corresponde ya viene calculado en el DATO INTERNO: PROHIBIDO calcularlo tú.`
                 : '';
@@ -2549,7 +2650,7 @@ client.on('message_create', async msg => {
             // ✋ Si escribió durante el buffer de este turno, ni se llama a la IA
             if (soltarTurno()) return;
 
-            // ⏱️ Llamada a IA: principal 30 s y luego los respaldos (cadena_modelos.js)
+            // ⏱️ Llamada a IA: principal y respaldos en carrera escalonada (cadena_modelos.js)
             // Sin esto, si Gemini no responde el bot se congela para siempre
             const contenidoIA = imagenData ? [prompt, imagenData] : prompt;
             // Si truena o se satura, otra vez unos segundos después (reintento_ia.js).
@@ -2594,6 +2695,44 @@ client.on('message_create', async msg => {
                 }
             }
 
+            // 🧾 Un pedido que no cuadra (pedido_escrito.js): un producto que no es
+            // del menú o no tiene precio, una carne que no es la del nombre, una
+            // confirmación sin productos o con otros que los de la última cuenta.
+            // Se pide otra respuesta una vez, diciéndole qué falló. Si no mejora
+            // sigue la primera, y el admin se entera: aquí, o donde ya se avisa
+            // (la cuenta sin total, el ticket con el renglón en la nota).
+            if (text) {
+                try {
+                    const vista = pedidoEscrito.cuentaVista(memKey);
+                    const ctxRevision = { cuentaVista: vista?.huella || null, cuentaVistaTexto: vista?.texto || '' };
+                    let revision = pedidoEscrito.revisar(respuestaJSON, text, ctxRevision);
+                    if (revision.problemas.length) {
+                        console.log(`🧾 Pedido por revisar de ${memKey} (${revision.problemas.map(p => p.tipo).join(', ')}): se pide otra respuesta`);
+                        let otra = null;
+                        try {
+                            otra = leerRespuestaIA(await llamarModeloConFallback(
+                                pedidoEscrito.conAviso(contenidoIA, pedidoEscrito.aviso(revision.problemas)), memKey));
+                        } catch (eOtra) {
+                            console.log(`⚠️ No hubo segunda respuesta para el pedido de ${memKey}: ${eOtra.message}`);
+                        }
+                        const otroTexto = otra?.text && !limpiezaSalida.revisar(otra.text) ? limpiezaSalida.limpiar(otra.text) : '';
+                        const otraRevision = otroTexto ? pedidoEscrito.revisar(otra.json, otroTexto, ctxRevision) : null;
+                        if (otraRevision && pedidoEscrito.mejora(revision, otraRevision)
+                            && !transferenciaSinPedido.esFalsa({ textoIA: otroTexto, ...sinPedido })) {
+                            respuestaJSON = otra.json; text = otroTexto; revision = otraRevision;
+                            console.log(`🧾 La segunda respuesta de ${memKey} ${revision.problemas.length ? 'mejoró' : 'ya cuadra'}`);
+                        }
+                        const paraElAdmin = pedidoEscrito.resumen(revision.problemas);
+                        if (paraElAdmin) {
+                            notificarAdmin(`🧾 *Revisa este pedido* — ${nombreFull} (${chatId})\n${paraElAdmin}\n` +
+                                `Se le pidió otra respuesta a la IA y siguió igual.`).catch(() => {});
+                        }
+                    }
+                } catch (eRev) {
+                    console.error('⚠️ Falló la revisión del pedido:', eRev.message);
+                }
+            }
+
             // ✋ Si escribió mientras la IA pensaba, esta respuesta ya no va. De
             // aquí en adelante el turno contesta pase lo que pase.
             if (soltarTurno()) return;
@@ -2620,7 +2759,28 @@ client.on('message_create', async msg => {
             // este turno tienen que estar dentro para poder sumarlos.
             if (respuestaJSON?.estado_delta) {
                 estadoPedido.actualizarDesdeJSON(memKey, respuestaJSON.estado_delta);
-            } else {
+            }
+
+            // 🧾 UNA SOLA LISTA (pedido_escrito.js): los nombres quedan como en el
+            // menú, un renglón con dos preparaciones se parte, y los renglones de la
+            // ORDEN CONFIRMADA se escriben desde `orden.items`, la misma lista del
+            // ticket y de la cuenta. Va antes del respaldo por regex de la ficha,
+            // que lee esos renglones del texto.
+            try {
+                const pedido = pedidoEscrito.preparar(respuestaJSON, text, { ficha: estadoPedido.get(memKey).productos });
+                text = pedido.texto;
+                if (pedido.marcaSuelta) console.log(`🧾 La IA puso [PEDIDO] fuera de una confirmación con ${memKey}: se quitó`);
+                if (pedido.deLaFicha) {
+                    console.log(`🧾 ${memKey} confirmó sin lista: se armó con lo anotado en la plática`);
+                    notificarAdmin(`🧾 *Confirmación sin lista* — ${nombreFull} (${chatId})\n` +
+                        `La IA confirmó sin decir los productos. El pedido se armó con lo anotado en la plática; revísalo.`).catch(() => {});
+                }
+            } catch (ePed) {
+                console.error('⚠️ Falló el armado de la lista del pedido:', ePed.message);
+                text = pedidoEscrito.quitarMarca(text);
+            }
+
+            if (!respuestaJSON?.estado_delta) {
                 estadoPedido.actualizar(memKey, text); // fallback regex
             }
 
@@ -2709,6 +2869,9 @@ client.on('message_create', async msg => {
                         });
                         text = r.texto;
                         totalCuenta = r.total;
+                        // Lo que se le cobró en esta cuenta: si confirma en otro mensaje,
+                        // tiene que ser lo mismo (pedido_escrito.revisar).
+                        pedidoEscrito.anotarCuenta(memKey, lista);
                         console.log(`🧮 Cuenta escrita por el código para ${memKey}: subtotal $${r.subtotal}, ` +
                             `envío ${r.envio ?? '?'}${r.envioDeLaIA ? ' (de la IA)' : ''}, descuento $${r.descuento}, ` +
                             `total ${r.total ?? 'sin total'}`);
@@ -2726,6 +2889,9 @@ client.on('message_create', async msg => {
                                 `\nSe le mandó sin total; revisa el chat.`).catch(() => {});
                         }
                     } else {
+                        // Una cuenta que escribió la IA (sin [CUENTA]): no se sabe bien qué
+                        // lista mostró, así que la anterior ya no sirve para comparar.
+                        pedidoEscrito.olvidarCuenta(memKey);
                         const c = cuenta.calcular(items, { envio: envioDelPedido,
                             descuentoPct: descuento?.aplica ? descuento.porcentaje : undefined });
 
@@ -2856,22 +3022,44 @@ client.on('message_create', async msg => {
             // Si la orden se confirma en este mismo turno, su ticket todavía no
             // existe aquí: se marca pagado al crearlo (ver captura_transferencia.js).
             const capturaRecibida = capturaTransf.enEsteTurno(text, textoFull);
+            // 🔎 ¿Se valida con Banxico? (validar_transferencia.js) Entonces no se dice
+            // «recibida» hasta verla en el CEP, ni el ticket va a la cocina antes.
+            const validarConCep = validador.habilitado() && !modoPrueba.activo(chatId, historial[memKey]);
             if (capturaTransf.RE_RECIBIDA.test(text)) {
+                const yaValidando = validarConCep ? validador.activa(memKey) : null;
                 if (!capturaRecibida) {
                     console.log(`⚠️ La IA dio por recibida la transferencia de ${memKey} sin captura en este turno: no se marca pagada`);
+                    if (yaValidando) {
+                        text = validarTransf.reescribirRecibida(text, yaValidando === 'validando'
+                            ? validarTransf.MSG_SIGUE_VALIDANDO : validarTransf.MSG_NO_SE_REFLEJA);
+                    }
                 } else {
                     const porCocinar = adicional.pagarTransferencias(memKey);
                     if (porCocinar.length) console.log(`💸 Transferencia de ${memKey} marcada como pagada`);
-                    // Con la captura empieza a prepararse: primero el tiempo (su ticket
-                    // todavía no está en la plancha) y luego el ticket a la cocina.
-                    const renglonTiempo = await tiempoEstimado.alPagar(memKey);
-                    if (renglonTiempo) {
-                        text = agregarTiempo(text, renglonTiempo);
-                        console.log(`⏱️ ${memKey}: ${renglonTiempo}`);
-                    }
-                    if (TACOS_API_TOKEN && !modoPrueba.activo(chatId, historial[memKey])) {
-                        for (const r of porCocinar) {
-                            mandarAImprimir(r).catch(err => console.error(`❌ No se pudo encolar el #${r} para imprimir:`, err.message));
+                    const totalPorCocinar = (ticketsSesion?.cadena(memKey) || [])
+                        .filter(t => porCocinar.includes(t.receipt))
+                        .reduce((suma, t) => suma + (Number(t.total) || 0), 0);
+                    if (validarConCep && porCocinar.length && validador.iniciar({
+                        memKey, chatId, nombre: nombreFull, adjunto: imagenData, receipts: porCocinar, total: totalPorCocinar,
+                    })) {
+                        text = validarTransf.reescribirRecibida(text, validarTransf.MSG_VALIDANDO);
+                        console.log(`🔎 #${porCocinar.join(', #')}: validando la transferencia con Banxico antes de la cocina`);
+                    } else if (validarConCep && !porCocinar.length && yaValidando) {
+                        // Otra captura mientras se valida la primera: no se dice «recibida».
+                        text = validarTransf.reescribirRecibida(text, yaValidando === 'validando'
+                            ? validarTransf.MSG_SIGUE_VALIDANDO : validarTransf.MSG_NO_SE_REFLEJA);
+                    } else {
+                        // Con la captura empieza a prepararse: primero el tiempo (su ticket
+                        // todavía no está en la plancha) y luego el ticket a la cocina.
+                        const renglonTiempo = await tiempoEstimado.alPagar(memKey);
+                        if (renglonTiempo) {
+                            text = agregarTiempo(text, renglonTiempo);
+                            console.log(`⏱️ ${memKey}: ${renglonTiempo}`);
+                        }
+                        if (TACOS_API_TOKEN && !modoPrueba.activo(chatId, historial[memKey])) {
+                            for (const r of porCocinar) {
+                                mandarAImprimir(r).catch(err => console.error(`❌ No se pudo encolar el #${r} para imprimir:`, err.message));
+                            }
                         }
                     }
                 }
@@ -2880,7 +3068,6 @@ client.on('message_create', async msg => {
             if ((respuestaJSON?.pedir_humano) || text.toLowerCase().includes('!humano')) {
                 const motivoHumano = respuestaJSON?.pedir_humano ? 'IA marcó pedir_humano:true' : 'cliente/IA escribió !humano';
                 setChatPausado(chatId, true, motivoHumano);
-                pushMensajeBot(MENSAJE_HUMANO);
                 await client.sendMessage(chatId, MENSAJE_HUMANO);
                 const resumenIA = await generarResumenDeEmergencia(chatId, nombreFull);
                 await notificarAdmin(`🚨 *AYUDA* 👤 ${nombreFull}\n${resumenIA}`);
@@ -2915,6 +3102,7 @@ client.on('message_create', async msg => {
                 } catch(eFt) { console.log('⚠️ Error guardando fine-tuning:', eFt.message); }
 
                 estadoPedido.setConfirmada(memKey);
+                pedidoEscrito.olvidarCuenta(memKey);
                 // Teléfono real para el recibo de Loyverse, el aviso al admin y la
                 // entrega. resolverTelefono usa lidMap; si aún no hay entrada (o el
                 // chat es @lid y devuelve el propio LID), se intenta resolver una
@@ -2975,7 +3163,8 @@ client.on('message_create', async msg => {
                 const modalidadTiempo = adicionalDe ? (decisionAdicional.modalidad || modalidadOrden) : modalidadOrden;
                 const renglonTiempo = esPrueba ? Promise.resolve(null) : tiempoEstimado.alConfirmar({
                     memKey, modalidad: modalidadTiempo, metodo: metodoOrden, adicional: !!adicionalDe,
-                    pagada: capturaRecibida || cobroCodi.esCodi(metodoOrden),
+                    // Si la captura se valida con Banxico, el tiempo sale con la validación.
+                    pagada: (capturaRecibida && !validarConCep) || cobroCodi.esCodi(metodoOrden),
                     envio: modalidadTiempo === 'domicilio' ? (cuenta.leerEnvio(text) ?? ventaJSON?.costo_envio ?? 0) : 0,
                 });
 
@@ -3007,6 +3196,13 @@ client.on('message_create', async msg => {
                             console.log(`✅ Loyverse: #${ordenLoyverse.receipt_number}`);
                             await notificarAdmin(`✅ Ticket Loyverse: #${ordenLoyverse.receipt_number}` +
                                 `${adicionalDe ? ` (adicional del #${adicionalDe})` : ''}\n💰 Total: $${ordenLoyverse.total}`);
+                            // Un renglón que no es del menú no se cobra ni lleva modificadores:
+                            // va escrito en la nota del ticket y aquí se avisa (antes se perdía).
+                            if (ordenLoyverse.sin_resolver?.length) {
+                                notificarAdmin(`🧾 *Ticket #${ordenLoyverse.receipt_number} con un renglón sin producto* — ${nombreFull}\n` +
+                                    ordenLoyverse.sin_resolver.map(x => `• ${x.cantidad} ${x.texto}`).join('\n') +
+                                    `\nNo está en el menú: no se cobró y va escrito en la nota del ticket. Revisa el pedido.`).catch(() => {});
+                            }
 
                             // La cadena de la sesión: si agrega algo más, se liga a esta.
                             adicional.registrarTicket(memKey, {
@@ -3028,14 +3224,27 @@ client.on('message_create', async msg => {
                             // se manda (ver "Transferencia recibida" arriba). Sin la tabla de la
                             // sesión no habría con qué mandarlo después: va de una vez.
                             // La captura que llegó en este turno ya pagó este ticket: va de una vez.
+                            let validandoEste = false;
                             if (metodoOrden === 'transferencia' && capturaRecibida) {
                                 adicional.pagarTransferencias(memKey);
-                                console.log(`💸 #${ordenLoyverse.receipt_number} llegó con su captura: va a la cocina`);
+                                // 🔎 La captura llegó con la confirmación: también se valida con Banxico.
+                                validandoEste = validarConCep && !esPrueba && validador.iniciar({
+                                    memKey, chatId, nombre: nombreFull, adjunto: imagenData,
+                                    receipts: [ordenLoyverse.receipt_number], total: Number(ordenLoyverse.total),
+                                });
+                                if (validandoEste) {
+                                    text = validarTransf.reescribirRecibida(text, validarTransf.MSG_VALIDANDO);
+                                    console.log(`🔎 #${ordenLoyverse.receipt_number} llegó con su captura: se valida con Banxico antes de la cocina`);
+                                } else {
+                                    console.log(`💸 #${ordenLoyverse.receipt_number} llegó con su captura: va a la cocina`);
+                                }
                             }
                             const esperaCaptura = capturaTransf.esperaCaptura({
                                 metodo: metodoOrden, hayTabla: !!ticketsSesion, capturaRecibida,
                             });
-                            if (TACOS_API_TOKEN && cobroCodi.esCodi(metodoOrden)) {
+                            if (validandoEste) {
+                                // La validación lo manda a la cocina (validar_transferencia.js).
+                            } else if (TACOS_API_TOKEN && cobroCodi.esCodi(metodoOrden)) {
                                 // 📲 CoDi: entra a la cocina cuando pey confirme el pago (lo manda tacos-api).
                                 cobroCodiEnCurso = pedirCobroCodi({
                                     chatId, memKey, num, nombreFull, prueba: esPrueba,
@@ -3146,6 +3355,11 @@ client.on('message_create', async msg => {
                             }
                         } else {
                             console.log('⚠️ No se pudo crear orden en Loyverse');
+                            // Sin ticket la cocina no se entera: que lo sepa el admin.
+                            notificarAdmin(`⚠️ *Venta no registrada en Loyverse*\n` +
+                                `Cliente: ${nombreFull} (${chatId})\n` +
+                                `No se pudo crear el ticket (ningún producto del menú en la lista, o Loyverse no contestó). ` +
+                                `Al cliente ya se le confirmó: regístralo a mano.`).catch(() => {});
                         }
                     } catch (eLoy) {
                         console.error('❌ Error Loyverse:', eLoy.message);
@@ -3171,13 +3385,26 @@ client.on('message_create', async msg => {
             historial[memKey] += `Bot: ${text}\n`;
             guardarMemoria(memKey);
 
+            // 🎙️ Si el cliente habló con nota de voz, la misma respuesta sale en voz
+            // (respuesta_voz.js, Antonio 14-dic-2026). La cuenta, la ORDEN CONFIRMADA, las
+            // ligas y los datos de pago siguen por escrito; si la voz falla, sale el texto.
+            const contestarConVoz = respuestaVoz.prendida() && respuestaVoz.vinoConVoz(textoFull);
+
             // Tolerante a que el modelo escriba mal el marcador (p.ej. "==SEPARAR==" con 2 signos
             // en vez de 3) — sin esto, el separador se cuela como texto visible al cliente.
             const partes = text.split(/={2,4}\s*SEPARAR\s*={2,4}/);
             for (const parte of partes) {
                 if (parte.trim()) {
-                    pushMensajeBot(parte.trim());
-                    await enviarConRetry(client, chatId, parte.trim(), { linkPreview: false });
+                    const enVoz = contestarConVoz && await respuestaVoz.mandarComoNota(parte.trim(), {
+                        apiKey: API_KEY,
+                        etiqueta: `[${chatId}]`,
+                        grabando: async () => { if (chat) await chat.sendStateRecording(); },
+                        registrarUso: (modelo, r) => tokenTracker.registrar(modelo, r),
+                        enviar: nota => enviarConRetry(client, chatId,
+                            new MessageMedia(respuestaVoz.MIME_NOTA, nota.toString('base64'), 'respuesta.ogg'),
+                            { sendAudioAsVoice: true }),
+                    });
+                    if (!enVoz) await enviarConRetry(client, chatId, parte.trim(), { linkPreview: false });
                     await new Promise(resolve => setTimeout(resolve, 800));
                 }
             }
@@ -3189,7 +3416,6 @@ client.on('message_create', async msg => {
                 if (textoCodi) {
                     historial[memKey] += `Bot: ${textoCodi}\n`;
                     guardarMemoria(memKey);
-                    pushMensajeBot(textoCodi);
                     await enviarConRetry(client, chatId, textoCodi, { linkPreview: false });
                 }
             }
@@ -3224,7 +3450,8 @@ client.on('message_create', async msg => {
         } finally {
             turnosConIA.terminar(chatId, turno);
         }
-    }, TIEMPO_ESPERA);
+    };
+    temporizadores[chatId] = setTimeout(alVencer, ventanaMensajes.falta(chatId, Date.now()));
 });
 
 // 🔌 RECONEXIÓN: Si WhatsApp se desconecta silenciosamente, PM2 reinicia
@@ -3250,6 +3477,9 @@ process.on('SIGTERM', () => { guardarDescuentos(); process.exit(0); });
     ai = new GoogleGenAI({ apiKey: API_KEY });
     buildSchemaAndConfig();
     console.log(`🧠 SDK @google/genai cargado. Modelo principal: ${MODEL_PRINCIPAL}`);
+    console.log(cacheInstrucciones.estado().activa
+        ? '🧊 Caché explícita de instrucciones: se crea con la primera llamada del principal'
+        : '🧊 Caché explícita de instrucciones: apagada (GEMINI_CACHE_EXPLICITA)');
     console.log(MODELOS_RESPALDO.length
         ? `🧠 Respaldos en orden: ${MODELOS_RESPALDO.join(' → ')}`
         : `🧠 Respaldos: ${MODEL_FALLBACK} (timeout) y ${MODEL_FALLBACK_503} (503)`);

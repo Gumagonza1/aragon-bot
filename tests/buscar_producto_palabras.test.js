@@ -7,7 +7,7 @@
 const test   = require('node:test');
 const assert = require('node:assert');
 
-const { buscarProducto } = require('../src/integraciones/loyverse');
+const { buscarProducto, resolverProducto } = require('../src/integraciones/loyverse');
 
 const nombre = (pedido) => buscarProducto(pedido)?.nombre;
 
@@ -32,7 +32,39 @@ test('el nombre exacto sigue igual', () => {
     assert.strictEqual(nombre('Taco de asada'), 'Taco de asada');
 });
 
-test('sin tamaño no adivina: sigue cayendo en el Agua de precio abierto', () => {
-    // El prompt obliga a preguntar litro o medio; aquí no se elige uno al azar.
-    assert.strictEqual(buscarProducto('Agua de jamaica').precio, 0);
+test('sin tamaño no adivina: ni un tamaño al azar ni el Agua de precio abierto', () => {
+    // El prompt obliga a preguntar litro o medio. Antes caía en el "Agua" de $0 y
+    // el ticket salía sin cobrarla; ahora no hay producto y el pedido se revisa.
+    assert.strictEqual(buscarProducto('Agua de jamaica'), null);
+    const r = resolverProducto('Agua de jamaica');
+    assert.strictEqual(r.motivo, 'ambiguo');
+    assert.ok(r.opciones.includes('Agua Jamaica litro') && r.opciones.includes('Agua Jamaica medio'));
+});
+
+// ── Con el menú real: lo que antes se adivinaba mal ──────────────────────────
+
+test('"Coca Cola" es la CocaCola que se cobra, no la Zero de precio variable', () => {
+    for (const n of ['Coca Cola', 'Coca', 'Coca-Cola', 'cocacola']) {
+        assert.strictEqual(nombre(n), 'CocaCola', n);
+        assert.ok(buscarProducto(n).precio > 0, n);
+    }
+});
+
+test('un insumo del menú no se vende: "Agua de cebada" no cae en la cebada de $0', () => {
+    assert.strictEqual(buscarProducto('Agua de cebada'), null);
+    assert.strictEqual(buscarProducto('cebada'), null);
+});
+
+test('la carne del paréntesis completa el nombre; sin ella no se adivina', () => {
+    const con = (n, mods) => buscarProducto(n, mods)?.nombre;
+    assert.strictEqual(con('Taco', 'tripa, con todo'), 'Taco de tripa');
+    assert.strictEqual(con('Planchada', 'asada'), 'Planchada de asada');
+    assert.strictEqual(con('Pellizcada', 'asada, con todo'), 'Pellizcada de asada');
+    assert.strictEqual(buscarProducto('Taco'), null);
+});
+
+test('lo que no está en el menú no se convierte en otro producto', () => {
+    assert.strictEqual(buscarProducto('Combo aniversario'), null);
+    assert.strictEqual(buscarProducto('Coca cola 600'), null);
+    assert.strictEqual(resolverProducto('Hamburguesa').motivo, 'no_esta');
 });

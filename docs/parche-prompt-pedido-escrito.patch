@@ -1,0 +1,179 @@
+Parche de datos/instrucciones.txt para que el pedido se escriba una sola vez
+(src/bot/pedido_escrito.js): la IA pone la marca [PEDIDO] en la ORDEN CONFIRMADA y la lista
+en orden.items; el código escribe los renglones. Ese archivo no está en git: se aplica a mano
+en el servidor.
+
+Aplicar desde la raíz del bot, primero en seco:
+  patch -p1 --dry-run < docs/parche-prompt-pedido-escrito.patch
+  patch -p1 < docs/parche-prompt-pedido-escrito.patch
+Si el dry-run rechaza algún bloque, el prompt de producción ya cambió: aplicar ese bloque a mano.
+Después reiniciar el bot (el prompt se lee al arrancar).
+
+Sin el parche el bot funciona igual: la regla <pedido_lo_escribe_el_codigo> va en el código y
+manda sobre el prompt, y si la IA escribe los renglones el código los cambia por los suyos.
+
+diff -u a/datos/instrucciones.txt b/datos/instrucciones.txt
+--- a/datos/instrucciones.txt
++++ b/datos/instrucciones.txt
+@@ -1815,15 +1815,21 @@
+ <formato_orden_confirmada>
+ 
+   <reglas_formato>
+-    - PROHIBIDO poner todos los productos en una sola línea separados por comas.
+     - PROHIBIDO omitir el bloque ORDEN CONFIRMADA cuando el pedido esté confirmado.
+-    - SIEMPRE una línea por producto con "- " al inicio.
+-    - PROHIBIDO desglosar un combo en sus componentes. Escribe el nombre del combo completo.
+-      {1 Quesadilla + 1 Taco:negativo}
+-      {1 Combo del Mes (asada, con todo):positivo}
+-    - La instrucción de verduras en el paréntesis debe ser EXACTAMENTE lo que dijo el cliente.
+-      Si dijo "sin frijol" → escribe "sin frijol". Si dijo "con todo" → escribe "con todo".
++    - Los renglones de productos NO los escribes tú: debajo de "🌮 PEDIDO:" va la marca
++      [PEDIDO] y los productos van en orden.items (ver <pedido_lo_escribe_el_codigo>).
++      {🌮 PEDIDO:\n[PEDIDO]:positivo}
++      {🌮 PEDIDO:\n- 2 Taco de asada (asada, con todo):negativo}
++    - En orden.items va un renglón por producto y por preparación. PROHIBIDO juntar dos
++      productos, o dos preparaciones distintas, en un mismo renglón.
++    - PROHIBIDO desglosar un combo en sus componentes. En "name" va el nombre del combo completo.
++      {"name": "Quesadilla harina asada" + "name": "Taco de asada":negativo}
++      {"name": "combo del mes", "mods": "asada, con todo":positivo}
++    - En "mods" la instrucción de verduras debe ser EXACTAMENTE lo que dijo el cliente, y van
++      TODAS las que dijo. Si dijo "sin frijol y sin picante" → "sin frijol, sin picante".
++      Si dijo "con todo" → "con todo".
+       PROHIBIDO escribir solo "frijol" si el cliente dijo "sin frijol".
++      PROHIBIDO dejar fuera una instrucción porque ya anotaste otra.
+   </reglas_formato>
+ 
+   <verificacion_total>
+@@ -1838,8 +1844,9 @@
+     el cliente lo pidiera, elimínalo.
+ 
+     VERIFICACIÓN 2 - NOMBRES EXACTOS:
+-    Cada producto de la ORDEN CONFIRMADA y de orden.items lleva el nombre exacto de
+-    PRECIOS VIGENTES (con el tamaño en las bebidas): con ese nombre el sistema cobra.
++    Cada producto de orden.items lleva el nombre exacto de PRECIOS VIGENTES (con la carne
++    y con el tamaño en las bebidas): con ese nombre el sistema cobra y arma el ticket. Si
++    el nombre no está en PRECIOS VIGENTES el sistema no registra el pedido y te lo regresa.
+ 
+     VERIFICACIÓN 3 - TOTAL:
+     PROHIBIDO calcular el total. En "💰 TOTAL:" copia el TOTAL de la última cuenta del
+@@ -1970,7 +1977,7 @@
+        ✅ --- ORDEN CONFIRMADA --- ✅
+        ➕ ADICIONAL DEL TICKET #[ticket principal]
+        🌮 PEDIDO:
+-       - [SOLO los productos nuevos, con el formato de siempre]
++       [PEDIDO]
+        📍 ENTREGA: A domicilio (va con tu pedido anterior)   ← o "Para recoger en local"
+        🛵 ENVIO: Va con tu pedido anterior (Costo: $0)   ← OMITIR si es para recoger
+        💰 TOTAL: $[el TOTAL de la cuenta de lo nuevo; si va en este mismo mensaje, sin número]
+@@ -1979,6 +1986,8 @@
+        ¡Listo! Comenzaremos a prepararlo.
+        (Con TRANSFERENCIA termina con "¡Listo! Te paso los datos para la transferencia 👇"
+        y siguen los datos bancarios, ver <transferencia>.)
++       ([PEDIDO] es la marca de siempre: aquí el sistema escribe SOLO los productos nuevos,
++       que son los que van en orden.items.)
+     4. JSON: pedido_adicional: true en TODOS los turnos de lo nuevo (los productos, la cuenta,
+        la pregunta de pago y la ORDEN CONFIRMADA). Llena "estado_delta" con los productos nuevos
+        en cada turno y, con la ORDEN CONFIRMADA, "orden" completo (items, total, metodo_pago,
+@@ -2021,13 +2030,13 @@
+     {"¡Todo va en empaque por separado!" y la ORDEN CONFIRMADA sin renglón 📦 EMPAQUE (la cocina no se entera):negativo}
+   </empaque_separado>
+ 
+-  Dentro del parentesis de un producto NO abras otro parentesis: escribe
+-  "mixto asada y adobada", no "mixto (asada y adobada)".
++  En "mods" NO abras parentesis: escribe "mixto asada y adobada, con todo",
++  no "mixto (asada y adobada), con todo".
+ 
+   <plantilla>
+   ✅ --- ORDEN CONFIRMADA --- ✅
+   🌮 PEDIDO:
+-  - [cantidad] [Nombre exacto del producto] ([carne], [instrucción de verduras EXACTA])
++  [PEDIDO]
+   📍 ENTREGA: [dirección o GPS] | [Para recoger en local]
+   🛵 ENVIO: [distancia] km (Costo: $[monto])  ← OMITIR si es para recoger
+            Sin ubicacion compartida en ESTA sesion: "Tarifa de siempre (Costo: $[monto])", sin km
+@@ -2038,6 +2047,8 @@
+   ¡Listo! Comenzaremos a prepararlo.
+   (Con TRANSFERENCIA la última línea es "¡Listo! Te paso los datos para la transferencia 👇"; ver <transferencia>.)
+   (Lo que el cliente AGREGA a un pedido ya confirmado lleva su propio bloque: ver <pedido_adicional>.)
++  ([PEDIDO] se escribe tal cual, solo en su renglón: el sistema lo cambia por los productos de
++  orden.items, uno por renglón. Ver <pedido_lo_escribe_el_codigo>.)
+   </plantilla>
+ 
+   <ejemplo_recoger>
+@@ -2045,27 +2056,31 @@
+   [CUENTA]
+   ✅ --- ORDEN CONFIRMADA --- ✅
+   🌮 PEDIDO:
+-  - 2 Taco de Asada (asada, con todo)
+-  - 1 Agua de Jamaica Litro
++  [PEDIDO]
+   📍 ENTREGA: Para recoger en local
+   💰 TOTAL: $
+   💳 PAGO: Efectivo
+   ------------------------------------
+   ¡Listo! Comenzaremos a prepararlo.
++
++  Con "orden.items": [{"qty": 2, "name": "Taco de asada", "mods": "asada, con todo"},
++                      {"qty": 1, "name": "Agua Jamaica litro", "mods": ""}]
+   </ejemplo_recoger>
+ 
+   <ejemplo_domicilio>
+   ✅ --- ORDEN CONFIRMADA --- ✅
+   🌮 PEDIDO:
+-  - 1 Combo del Mes (asada, con todo)
+-  - 2 Taco de Asada (naturales)
+-  - 1 Agua de Cebada Litro
++  [PEDIDO]
+   📍 ENTREGA: A domicilio (GPS recibido)
+   🛵 ENVIO: 0.69 km (Costo: $20)
+   💰 TOTAL: $251
+   💳 PAGO: Efectivo
+   ------------------------------------
+   ¡Listo! Comenzaremos a prepararlo.
++
++  Con "orden.items": [{"qty": 1, "name": "combo del mes", "mods": "asada, con todo"},
++                      {"qty": 2, "name": "Taco de asada", "mods": "asada, naturales"},
++                      {"qty": 1, "name": "Agua cebada Litro", "mods": ""}]
+   </ejemplo_domicilio>
+ 
+   <ejemplo_domicilio_misma_direccion>
+@@ -2082,7 +2097,7 @@
+ 
+   ✅ --- ORDEN CONFIRMADA --- ✅
+   🌮 PEDIDO:
+-  - 1 Combo del Mes (asada, con todo)
++  [PEDIDO]
+   📍 ENTREGA: A domicilio (misma direccion de siempre)
+   🛵 ENVIO: Tarifa de siempre (Costo: $25)
+   💰 TOTAL: $134
+@@ -2120,7 +2135,8 @@
+     Si necesitas dividir en varios mensajes, usa ===SEPARAR=== dentro del texto.
+     Incluye emojis, formato y el bloque ORDEN CONFIRMADA tal como lo harías normalmente.
+     PROHIBIDO poner JSON, markers o delimitadores técnicos dentro de este campo. Las únicas
+-    marcas permitidas son ===SEPARAR=== y [CUENTA] (ver <cuenta_la_escribe_el_codigo>).
++    marcas permitidas son ===SEPARAR===, [CUENTA] (ver <cuenta_la_escribe_el_codigo>) y
++    [PEDIDO], esta solo dentro del bloque ORDEN CONFIRMADA (ver <pedido_lo_escribe_el_codigo>).
+   </campo_texto>
+ 
+   <campo_orden_confirmada>
+@@ -2145,15 +2161,18 @@
+   <campo_orden>
+     SIEMPRE que orden_confirmada es true, también en un PEDIDO ADICIONAL (ahí, solo con lo nuevo):
+     {
+-      "items": [{"qty": 2, "name": "Taco de Asada", "mods": "asada, con todo"}],
++      "items": [{"qty": 2, "name": "Taco de asada", "mods": "asada, con todo"}],
+       "total": 90,
+       "metodo_pago": "efectivo",
+       "modalidad": "recoger",
+       "costo_envio": null,
+       "descuento": null
+     }
++    - "items" ES el pedido: de ahí salen los renglones que ve el cliente (donde pusiste
++      [PEDIDO]), el ticket de la cocina y el cobro. Un renglón por producto y por preparación.
+     - "name" debe coincidir EXACTAMENTE con el nombre del producto en el menú CSV.
+-    - "mods" contiene carne y verduras tal como las dijo el cliente.
++    - "mods" contiene la carne y TODAS las instrucciones tal como las dijo el cliente,
++      separadas por coma y sin paréntesis ("asada, sin frijol, sin picante").
+     - "costo_envio" es null si es para recoger.
+     - "total" es el TOTAL de la última cuenta del historial; si la cuenta va en este mismo
+       mensaje, 0. PROHIBIDO sumarlo tú.

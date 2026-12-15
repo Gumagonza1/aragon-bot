@@ -23,18 +23,32 @@ services:
       # Respaldos en orden, separados por coma. Si está, manda sobre los dos de
       # arriba en el chat (cadena_modelos.js). Vacío = la cadena vieja de tres.
       - GEMINI_MODELOS_RESPALDO=${GEMINI_MODELOS_RESPALDO}
+      # Caché explícita de las instrucciones para el modelo principal
+      # (cache_explicita.js). Va prendida; "no" la apaga y cada llamada vuelve a
+      # mandar las instrucciones completas.
+      - GEMINI_CACHE_EXPLICITA=${GEMINI_CACHE_EXPLICITA:-}
       - NUMEROS_TEST=${NUMEROS_TEST}
       - LOYVERSE_TOKEN=${LOYVERSE_TOKEN}
       - BANCO_CLABE=${BANCO_CLABE}
       - BANCO_NOMBRE=${BANCO_NOMBRE}
       - BANCO_TITULAR=${BANCO_TITULAR}
+      # Con la captura de una transferencia el bot la busca en el CEP de Banxico antes
+      # de decir «recibida» y de mandar el ticket a la cocina (src/bot/validar_transferencia.js).
+      # CEP_VALIDAR=apagado regresa al flujo de antes. Vacía = prendido.
+      - CEP_VALIDAR=${CEP_VALIDAR:-}
+      # Si el cliente manda una nota de voz, el bot le contesta con voz: la misma
+      # respuesta, con la voz Despina de Gemini (src/bot/respuesta_voz.js). La cuenta y la
+      # ORDEN CONFIRMADA siguen por escrito. RESPUESTA_VOZ=apagado la apaga. Vacía = prendida.
+      - RESPUESTA_VOZ=${RESPUESTA_VOZ:-}
       - NEGOCIO_LAT=${NEGOCIO_LAT}
       - NEGOCIO_LON=${NEGOCIO_LON}
       - NEGOCIO_DIRECCION=${NEGOCIO_DIRECCION}
       - CHROME_PATH=/usr/bin/chromium
       - SESSION_DIR=/data/session
       - WA_HEALTH_PORT=3003
-      - PASARELA_PAGO=mercadopago
+      # Link de pago del bot: Stripe, armado por tacos-api (Antonio 9-dic-2026).
+      # Volver a Mercado Pago: PASARELA_PAGO=mercadopago en .env y recrear.
+      - PASARELA_PAGO=${PASARELA_PAGO:-stripe}
       - MP_ACCESS_TOKEN=${MP_ACCESS_TOKEN}
       - TACOS_API_URL=http://tacos-api:3001
       - TACOS_API_TOKEN=${TACOS_API_TOKEN}

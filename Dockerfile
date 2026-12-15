@@ -22,9 +22,13 @@ FROM node:24-bookworm-slim
 
 RUN chmod 755 /root
 
+# ffmpeg: las respuestas con voz salen como nota de voz de WhatsApp (Ogg Opus),
+# ver src/bot/respuesta_voz.js.
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     chromium fonts-ipafont-gothic fonts-wqy-zenhei fonts-thai-tlwg \
     fonts-kacst fonts-freefont-ttf libxss1 dbus procps curl \
+    ffmpeg \
     python3 python3-pip \
     && pip3 install --break-system-packages mcp \
     && rm -rf /var/lib/apt/lists/*

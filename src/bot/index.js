@@ -34,6 +34,7 @@ const cacheExplicita = require('./cache_explicita');
 const { admiteThinkingLevel, thinkingConfigPara, NIVEL_RAZONAMIENTO } = require('../utilidades/config_gemini');
 const { decidirFromMeNoReconocido, WARMUP_POST_ARRANQUE_S } = require('./deteccion_pausa');
 const { instalarEnviosPropios } = require('./envios_propios');
+const respuestaVoz = require('./respuesta_voz');
 const ubicacionGuardada = require('./ubicacion_guardada');
 const { crearApiUbicaciones } = require('./api_ubicaciones');
 const { crearEnviarArchivo } = require('./enviar_archivo');
@@ -3384,12 +3385,26 @@ client.on('message_create', async msg => {
             historial[memKey] += `Bot: ${text}\n`;
             guardarMemoria(memKey);
 
+            // 🎙️ Si el cliente habló con nota de voz, la misma respuesta sale en voz
+            // (respuesta_voz.js, Antonio 14-dic-2026). La cuenta, la ORDEN CONFIRMADA, las
+            // ligas y los datos de pago siguen por escrito; si la voz falla, sale el texto.
+            const contestarConVoz = respuestaVoz.prendida() && respuestaVoz.vinoConVoz(textoFull);
+
             // Tolerante a que el modelo escriba mal el marcador (p.ej. "==SEPARAR==" con 2 signos
             // en vez de 3) — sin esto, el separador se cuela como texto visible al cliente.
             const partes = text.split(/={2,4}\s*SEPARAR\s*={2,4}/);
             for (const parte of partes) {
                 if (parte.trim()) {
-                    await enviarConRetry(client, chatId, parte.trim(), { linkPreview: false });
+                    const enVoz = contestarConVoz && await respuestaVoz.mandarComoNota(parte.trim(), {
+                        apiKey: API_KEY,
+                        etiqueta: `[${chatId}]`,
+                        grabando: async () => { if (chat) await chat.sendStateRecording(); },
+                        registrarUso: (modelo, r) => tokenTracker.registrar(modelo, r),
+                        enviar: nota => enviarConRetry(client, chatId,
+                            new MessageMedia(respuestaVoz.MIME_NOTA, nota.toString('base64'), 'respuesta.ogg'),
+                            { sendAudioAsVoice: true }),
+                    });
+                    if (!enVoz) await enviarConRetry(client, chatId, parte.trim(), { linkPreview: false });
                     await new Promise(resolve => setTimeout(resolve, 800));
                 }
             }

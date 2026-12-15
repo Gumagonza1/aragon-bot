@@ -36,6 +36,10 @@ services:
       # de decir «recibida» y de mandar el ticket a la cocina (src/bot/validar_transferencia.js).
       # CEP_VALIDAR=apagado regresa al flujo de antes. Vacía = prendido.
       - CEP_VALIDAR=${CEP_VALIDAR:-}
+      # Si el cliente manda una nota de voz, el bot le contesta con voz: la misma
+      # respuesta, con la voz Despina de Gemini (src/bot/respuesta_voz.js). La cuenta y la
+      # ORDEN CONFIRMADA siguen por escrito. RESPUESTA_VOZ=apagado la apaga. Vacía = prendida.
+      - RESPUESTA_VOZ=${RESPUESTA_VOZ:-}
       - NEGOCIO_LAT=${NEGOCIO_LAT}
       - NEGOCIO_LON=${NEGOCIO_LON}
       - NEGOCIO_DIRECCION=${NEGOCIO_DIRECCION}

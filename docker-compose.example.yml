@@ -13,8 +13,9 @@
 # A diferencia de docker-compose.yml (el de producción), este no necesita la red
 # ecosistema-net ni los demás servicios. Sin tacos-api el bot sigue tomando pedidos
 # y registrándolos en Loyverse; lo que depende de tacos-api (cobro CoDi con pey,
-# pantalla de cocina, app del repartidor, tiempo estimado, facturación) se salta, y
-# un pedido con CoDi se cobra al entregar.
+# liga de Stripe, validación de transferencias, pantalla de cocina, app del
+# repartidor, tiempo estimado, facturación) se salta, y un pedido con CoDi se
+# cobra al entregar.
 #
 # OJO: no hay modo de simulación. Cada orden confirmada crea un ticket real en la
 # cuenta de Loyverse del token, y el bot le contesta a cualquiera que escriba al
